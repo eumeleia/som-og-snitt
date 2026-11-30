@@ -3,6 +3,7 @@
 import { supabase } from '@/lib/supabase'
 import { EXTRACTION_SELECT, type StoredRecipe } from './extraction'
 import { PROJECT_SELECT, type Project } from './projects'
+import { loadCounters } from './counter-store'
 import { COMBO_SELECT, SWATCH_SELECT, type ComboRow, type SwatchRow } from './combos'
 import type { YarnRow } from './yarns'
 import { downloadPdf } from './drive'
@@ -15,6 +16,12 @@ export async function fetchProjectBundle(id: string): Promise<ProjectBundle> {
   if (pErr) throw new Error(pErr.message)
   if (!p) throw new ProjectMissingError('Fant ikke prosjektet. Det kan være slettet.')
   const project = p as unknown as Project
+  const fromTables = await loadCounters(supabase, id)
+  if (fromTables) {
+    project.counters = fromTables.counters
+    project.counter_notes = fromTables.notes
+    project.counter_tables = true
+  }
   let recipe: ProjectBundle['recipe'] = null
   let stored: StoredRecipe | null = null
   if (project.oppskrift_id) {

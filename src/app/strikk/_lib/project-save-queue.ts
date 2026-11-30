@@ -1,4 +1,4 @@
-import type { Counter, Op } from './markup-ops'
+import type { Counter, CounterNote, Op } from './markup-ops'
 
 // Samme kø-mønster som strikk/prototype hadde (saveQueue.ts, nå fjernet sammen med
 // prototypen): hver op går gjennom køen og lagres i localStorage før den sendes, så en
@@ -27,7 +27,9 @@ let failed = false
 let conflicts = 0
 let retryTimer: ReturnType<typeof setTimeout> | null = null
 const listeners = new Set<(s: QueueStatus) => void>()
-const counterListeners = new Set<(docId: string, counters: Counter[]) => void>()
+// Notes are undefined when the server has no note table yet (migration 034 not run).
+type CounterListener = (docId: string, counters: Counter[], notes: CounterNote[] | undefined) => void
+const counterListeners = new Set<CounterListener>()
 
 function read(): QueuedOp[] {
   try {
@@ -61,7 +63,7 @@ export function subscribe(listener: (s: QueueStatus) => void): () => void {
   return () => { listeners.delete(listener) }
 }
 
-export function subscribeServerCounters(listener: (docId: string, counters: Counter[]) => void): () => void {
+export function subscribeServerCounters(listener: CounterListener): () => void {
   counterListeners.add(listener)
   return () => { counterListeners.delete(listener) }
 }
@@ -125,14 +127,14 @@ export async function flush() {
         return
       }
       if (!res.ok) console.error('[strikk-project] dropped ops', res.status, await res.text())
-      const body = res.ok ? await res.json().catch(() => null) as { counters?: Counter[] } | null : null
+      const body = res.ok ? await res.json().catch(() => null) as { counters?: Counter[]; notes?: CounterNote[] } | null : null
 
       queue = queue.slice(n)
       failed = false
       conflicts = 0
       persist()
       notify()
-      if (body?.counters) for (const l of counterListeners) l(docId, body.counters)
+      if (body?.counters) for (const l of counterListeners) l(docId, body.counters, body.notes)
     }
   } finally {
     inFlight = false

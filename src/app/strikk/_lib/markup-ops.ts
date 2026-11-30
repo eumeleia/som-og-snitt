@@ -18,10 +18,19 @@ export interface Stroke {
 export interface Counter {
   id: string
   name: string
+  // Target row (målrad): the counter says so when value reaches exactly this row.
   total: number | null
   value: number
   // Recent counter_step op ids, so a retried step is counted once.
   applied?: string[]
+}
+
+// A note bound to a row of one counter, shown when the counter is on that row.
+export interface CounterNote {
+  id: string
+  counter_id: string
+  row_number: number
+  note: string
 }
 
 // How many step ids each counter remembers. A retry only arrives after a lost response,
@@ -45,15 +54,21 @@ export type Op =
   | { type: 'counter_delete'; id: string }
   // New name and total from «Endre»; the count itself is left as it is.
   | { type: 'counter_edit'; id: string; name: string; total: number | null }
+  | { type: 'note_add'; note: CounterNote }
+  | { type: 'note_edit'; id: string; row_number: number; note: string }
+  | { type: 'note_delete'; id: string }
 
 export interface DocState {
   strokes: Stroke[]
   counters: Counter[]
+  // Missing in a state from before row notes (and from a server without the note table).
+  notes?: CounterNote[]
 }
 
 export function applyOps(state: DocState, ops: Op[]): DocState {
   let strokes = state.strokes
   let counters = state.counters
+  let notes = state.notes ?? []
   for (const op of ops) {
     switch (op.type) {
       case 'stroke_add':
@@ -97,13 +112,38 @@ export function applyOps(state: DocState, ops: Op[]): DocState {
         break
       case 'counter_delete':
         counters = counters.filter(c => c.id !== op.id)
+        notes = notes.filter(n => n.counter_id !== op.id)
         break
       case 'counter_edit':
         counters = counters.map(c => (c.id === op.id ? { ...c, name: op.name, total: op.total } : c))
         break
+      case 'note_add':
+        // Only on a counter that is still there, so a note queued for a deleted counter
+        // does not come back.
+        if (counters.some(c => c.id === op.note.counter_id) && !notes.some(n => n.id === op.note.id)) {
+          notes = [...notes, op.note]
+        }
+        break
+      case 'note_edit':
+        notes = notes.map(n => (n.id === op.id ? { ...n, row_number: op.row_number, note: op.note } : n))
+        break
+      case 'note_delete':
+        notes = notes.filter(n => n.id !== op.id)
+        break
     }
   }
-  return { strokes, counters }
+  // A state without notes (the jsonb row, older stored projects) keeps its shape.
+  return state.notes === undefined && notes.length === 0 ? { strokes, counters } : { strokes, counters, notes }
+}
+
+// The counter is on its target row: exactly the target, not before and not after.
+export function atTarget(c: Pick<Counter, 'value' | 'total'>): boolean {
+  return c.total !== null && c.value === c.total
+}
+
+// Notes on the row a counter is on now, oldest first.
+export function notesOnRow(notes: CounterNote[], counter: Pick<Counter, 'id' | 'value'>): CounterNote[] {
+  return notes.filter(n => n.counter_id === counter.id && n.row_number === counter.value)
 }
 
 // The ops that undo one action (one stroke, or one eraser drag that may cut several

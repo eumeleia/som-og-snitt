@@ -10,7 +10,7 @@ import { STATUSES, STATUS_LABEL, sortedYarn, startPosition, type Project, type P
 import { amountForLine, formatAmountForLine } from '../_lib/project-amounts'
 import { comboFromRow, swatchFromRow } from '../_lib/combos'
 import { rankAlternatives, mainFibre, type Alternative, type RawCombo, type RawSwatch } from '../_lib/yarn-alternatives'
-import { applyOps, undoOps, type Counter, type DocState, type Op, type Stroke, type Tool } from '../_lib/markup-ops'
+import { applyOps, undoOps, type Counter, type CounterNote, type DocState, type Op, type Stroke, type Tool } from '../_lib/markup-ops'
 import { popStep, pushStep, readStack, writeStack, type UndoStep } from '../_lib/undo-stack'
 import { enqueue, pendingOps, subscribe, subscribeServerCounters, type QueueStatus } from '../_lib/project-save-queue'
 import { DriveAuthExpiredError, DriveFileMissingError, downloadPdf } from '../_lib/drive'
@@ -636,7 +636,7 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
   // Changes not yet sent (made without a network, or still on their way) on top of the
   // saved project, so they show again when the project is reopened.
   const [state, setState] = useState<DocState>(() => applyOps(
-    { strokes: project.strokes as Stroke[], counters: project.counters as Counter[] }, pendingOps(projectId),
+    { strokes: project.strokes as Stroke[], counters: project.counters as Counter[], notes: (project.counter_notes ?? []) as CounterNote[] }, pendingOps(projectId),
   ))
   const stateRef = useRef(state)
   useLayoutEffect(() => { stateRef.current = state })
@@ -683,9 +683,12 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
   const wakeLock = useWakeLock(pdf.kind === 'ready')
 
   useEffect(() => subscribe(setQueue), [])
-  useEffect(() => subscribeServerCounters((docId, counters) => {
+  useEffect(() => subscribeServerCounters((docId, counters, notes) => {
     if (docId !== projectId) return
-    setState(s => ({ ...s, counters: applyOps({ strokes: [], counters }, pendingOps(docId)).counters }))
+    setState(s => {
+      const fresh = applyOps({ strokes: [], counters, notes: notes ?? s.notes }, pendingOps(docId))
+      return { ...s, counters: fresh.counters, notes: fresh.notes }
+    })
   }), [projectId])
   useEffect(() => { writeLocal('strikk-project-settings', settings) }, [settings])
   useEffect(() => { writeLocal(UI_KEY, { jsTwoFinger, sizeMarks: sizeMarksOn }) }, [jsTwoFinger, sizeMarksOn])
@@ -762,7 +765,7 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
     const next = applyOps(stateRef.current, ops)
     stateRef.current = next
     setState(next)
-    onSaved({ strokes: next.strokes, counters: next.counters })
+    onSaved({ strokes: next.strokes, counters: next.counters, counter_notes: next.notes })
     for (const op of ops) enqueue(projectId, op)
   }
 
@@ -907,6 +910,11 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
         {pdf.kind === 'ready' && countersVisible && (
           <Counters
             counters={state.counters}
+            notes={state.notes ?? []}
+            notesEnabled={project.counter_tables === true}
+            onNoteAdd={(cid, row, text) => commit({ type: 'note_add', note: { id: crypto.randomUUID(), counter_id: cid, row_number: row, note: text } })}
+            onNoteEdit={(nid, row, text) => commit({ type: 'note_edit', id: nid, row_number: row, note: text })}
+            onNoteDelete={nid => commit({ type: 'note_delete', id: nid })}
             onHeight={onCounterHeight}
             onAdd={(name, total) => commit({ type: 'counter_add', counter: { id: crypto.randomUUID(), name, total, value: 0 } })}
             onSet={(cid, value) => commit({ type: 'counter_set', id: cid, value })}

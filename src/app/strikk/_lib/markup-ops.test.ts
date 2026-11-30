@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { applyOps, undoOps, type DocState, type Op, type Stroke } from './markup-ops'
+import { applyOps, atTarget, notesOnRow, undoOps, type DocState, type Op, type Stroke } from './markup-ops'
 import { popStep, pushStep, type UndoStep } from './undo-stack'
 
 const stroke = (id: string, points = [0.1, 0.1, 0.5, 0.5]): Stroke => ({ id, page: 1, tool: 'pen', color: '#000', width: 0.003, points })
@@ -85,5 +85,47 @@ describe('counter_edit', () => {
   })
   it('leaves other counters alone when the id is unknown', () => {
     expect(applyOps(start, [{ type: 'counter_edit', id: 'x', name: 'Bol', total: 1 }])).toEqual(start)
+  })
+})
+
+describe('row notes and target row', () => {
+  const two: DocState = {
+    strokes: [],
+    counters: [{ id: 'bol', name: 'Bol', total: 60, value: 46 }, { id: 'erme', name: 'Erme 1', total: null, value: 3 }],
+  }
+  const note = (id: string, counter_id: string, row_number: number) => ({ id, counter_id, row_number, note: `notat ${id}` })
+
+  it('says the target is reached on the target row only', () => {
+    expect(atTarget({ value: 59, total: 60 })).toBe(false)
+    expect(atTarget({ value: 60, total: 60 })).toBe(true)
+    expect(atTarget({ value: 61, total: 60 })).toBe(false)
+    expect(atTarget({ value: 60, total: null })).toBe(false)
+  })
+
+  it('shows a note when the counter is on its row, and again after counting back to it', () => {
+    let s = applyOps(two, [{ type: 'note_add', note: note('n47', 'bol', 47) }])
+    const on = (st: DocState) => notesOnRow(st.notes ?? [], st.counters[0]).map(n => n.id)
+    expect(on(s)).toEqual([])
+    s = applyOps(s, [{ type: 'counter_step', id: 'bol', delta: 1, opId: 'a' }])
+    expect(on(s)).toEqual(['n47'])
+    s = applyOps(s, [{ type: 'counter_step', id: 'bol', delta: 1, opId: 'b' }])
+    expect(on(s)).toEqual([])
+    s = applyOps(s, [{ type: 'counter_step', id: 'bol', delta: -1, opId: 'c' }])
+    expect(on(s)).toEqual(['n47'])
+  })
+
+  it('edits and deletes notes, and ignores a note for a counter that is gone', () => {
+    let s = applyOps(two, [{ type: 'note_add', note: note('n1', 'bol', 10) }])
+    s = applyOps(s, [{ type: 'note_edit', id: 'n1', row_number: 12, note: 'ny tekst' }])
+    expect(s.notes).toEqual([{ id: 'n1', counter_id: 'bol', row_number: 12, note: 'ny tekst' }])
+    s = applyOps(s, [{ type: 'note_delete', id: 'n1' }, { type: 'note_add', note: note('n2', 'borte', 1) }])
+    expect(s.notes).toEqual([])
+  })
+
+  it('deletes the notes of a deleted counter and leaves the other counters and their notes', () => {
+    let s = applyOps(two, [{ type: 'note_add', note: note('a', 'bol', 47) }, { type: 'note_add', note: note('b', 'erme', 3) }])
+    s = applyOps(s, [{ type: 'counter_delete', id: 'bol' }])
+    expect(s.counters.map(c => [c.id, c.value])).toEqual([['erme', 3]])
+    expect(s.notes?.map(n => n.id)).toEqual(['b'])
   })
 })

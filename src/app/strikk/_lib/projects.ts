@@ -28,6 +28,10 @@ export interface Project {
   // Same Stroke/Counter shape markup-ops.ts works on.
   strokes: unknown[]
   counters: unknown[]
+  // From the counter tables (migration 034) when they exist; counter_tables is then true and
+  // counters holds the rows from the table instead of the old jsonb.
+  counter_notes?: unknown[]
+  counter_tables?: boolean
   version: number
   created_at: string
   updated_at: string
