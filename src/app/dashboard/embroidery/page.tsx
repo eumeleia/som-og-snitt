@@ -2726,7 +2726,7 @@ function BundleDetail({ bundle, motifs, onBack, onSaved, onDelete, onMotifClick,
 
       {/* Bundle edit mode floating action bar */}
       {bundleEditMode && (
-        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-4 py-3 bg-stone-800 text-white text-sm rounded-2xl shadow-xl flex-wrap justify-center">
+        <div className="fixed bottom-[calc(6rem+var(--bottombar-space,0px))] left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 px-4 py-3 bg-stone-800 text-white text-sm rounded-2xl shadow-xl flex-wrap justify-center">
           <span className="text-stone-300 whitespace-nowrap mr-1">
             {selectedMotifs.length} {selectedMotifs.length === 1 ? 'valgt' : 'valgte'}
           </span>
@@ -3567,7 +3567,7 @@ export default function EmbroideryPage() {
 
       {/* Selection mode floating bar */}
       {selectionMode && (
-        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 px-5 py-3 bg-stone-800 text-white text-sm rounded-2xl shadow-xl">
+        <div className="fixed bottom-[calc(6rem+var(--bottombar-space,0px))] left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 px-5 py-3 bg-stone-800 text-white text-sm rounded-2xl shadow-xl">
           <span className="text-stone-300 whitespace-nowrap">
             {selectedIds.size} {selectedIds.size === 1 ? 'valgt' : 'valgte'}
           </span>
@@ -3622,7 +3622,7 @@ export default function EmbroideryPage() {
 
       {/* Bundle selection floating bar */}
       {bundleSelectionMode && (
-        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 px-5 py-3 bg-stone-800 text-white text-sm rounded-2xl shadow-xl">
+        <div className="fixed bottom-[calc(6rem+var(--bottombar-space,0px))] left-1/2 -translate-x-1/2 z-40 flex items-center gap-3 px-5 py-3 bg-stone-800 text-white text-sm rounded-2xl shadow-xl">
           <span className="text-stone-300 whitespace-nowrap">
             {selectedBundleIds.size} {selectedBundleIds.size === 1 ? 'bundle valgt' : 'bundles valgt'}
           </span>
@@ -3651,7 +3651,7 @@ export default function EmbroideryPage() {
 
       {/* Upload summary toast */}
       {uploadSummary && (
-        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-40 px-5 py-3 bg-stone-800 text-white text-sm rounded-2xl shadow-xl flex items-center gap-3 max-w-xs text-center">
+        <div className="fixed bottom-[calc(6rem+var(--bottombar-space,0px))] left-1/2 -translate-x-1/2 z-40 px-5 py-3 bg-stone-800 text-white text-sm rounded-2xl shadow-xl flex items-center gap-3 max-w-xs text-center">
           <span>{uploadSummary}</span>
           <button onClick={() => setUploadSummary(null)} className="text-stone-400 hover:text-white transition-colors flex-shrink-0">
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -3665,7 +3665,7 @@ export default function EmbroideryPage() {
       {!selectionMode && (
         <button
           onClick={() => setShowUpload(true)}
-          className="fixed bottom-6 right-6 w-14 h-14 bg-[#C9A57A] text-white rounded-full shadow-lg hover:bg-[#b8925f] transition-all flex items-center justify-center cursor-pointer z-30"
+          className="fixed bottom-[calc(1.5rem+var(--bottombar-space,0px))] right-6 w-14 h-14 bg-[#C9A57A] text-white rounded-full shadow-lg hover:bg-[#b8925f] transition-all flex items-center justify-center cursor-pointer z-30"
           aria-label="Last opp broderi"
         >
           <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">

@@ -3153,7 +3153,7 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
       )}
 
       {toast && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-red-600 text-white text-sm px-4 py-2 rounded-lg shadow-lg whitespace-nowrap z-50">
+        <div className="fixed bottom-[calc(1.5rem+var(--bottombar-space,0px))] left-1/2 -translate-x-1/2 bg-red-600 text-white text-sm px-4 py-2 rounded-lg shadow-lg whitespace-nowrap z-50">
           {toast}
         </div>
       )}
@@ -3696,7 +3696,7 @@ function ProjectsPageInner() {
       {/* FAB */}
       <button
         onClick={() => openNew()}
-        className="fixed bottom-6 right-6 w-14 h-14 bg-[#C9A57A] text-white rounded-full shadow-lg hover:bg-[#b8925f] transition-all flex items-center justify-center cursor-pointer z-30"
+        className="fixed bottom-[calc(1.5rem+var(--bottombar-space,0px))] right-6 w-14 h-14 bg-[#C9A57A] text-white rounded-full shadow-lg hover:bg-[#b8925f] transition-all flex items-center justify-center cursor-pointer z-30"
         aria-label="Nytt prosjekt"
       >
         <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -3751,7 +3751,7 @@ function ProjectsPageInner() {
       )}
 
       {toast && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-red-600 text-white text-sm px-4 py-2 rounded-lg shadow-lg whitespace-nowrap z-50">
+        <div className="fixed bottom-[calc(1.5rem+var(--bottombar-space,0px))] left-1/2 -translate-x-1/2 bg-red-600 text-white text-sm px-4 py-2 rounded-lg shadow-lg whitespace-nowrap z-50">
           {toast}
         </div>
       )}

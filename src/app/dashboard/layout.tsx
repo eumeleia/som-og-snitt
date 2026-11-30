@@ -6,6 +6,8 @@ import { useEffect, useRef, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { NavIcon } from './_shared/DashboardIcons'
 import { SidebarContent } from './_shared/DashboardNav'
+import { MobileBottomBar, ModeRouteSync, ModeTabs } from './_shared/ModeNav'
+import { isMode, syncModeFromUser } from '@/lib/mode'
 import { runOfflineSync } from '@/app/strikk/_lib/project-bundle'
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
@@ -25,6 +27,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     supabase.auth.getUser().then(({ data }) => {
       const user = data.user
       if (!user) return
+      const remote = user.user_metadata?.mode
+      syncModeFromUser(isMode(remote) ? remote : null)
       const fullName: string = user.user_metadata?.full_name ?? user.user_metadata?.name ?? ''
       const firstName = fullName.split(' ')[0].trim()
       if (firstName) { setUserName(firstName); return }
@@ -65,11 +69,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   function closeMenus() { setMobileOpen(false) }
 
   return (
-    <div className="min-h-screen overflow-x-hidden flex" style={{ backgroundColor: '#FAF7F4' }}>
+    <div className="has-bottombar min-h-screen overflow-x-hidden flex" style={{ backgroundColor: '#FAF7F4' }}>
+      <ModeRouteSync />
       {/* Desktop persistent sidebar */}
       {desktopOpen && (
         <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:flex-shrink-0 lg:sticky lg:top-0 lg:h-screen border-r border-stone-200">
-          <SidebarContent userName={userName} onNavigate={() => {}} onClose={() => setDesktopOpen(false)} onLogout={handleLogout} />
+          <SidebarContent onNavigate={() => {}} onClose={() => setDesktopOpen(false)} />
         </aside>
       )}
 
@@ -78,7 +83,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         <>
           <div className="fixed inset-0 bg-black/30 z-40 lg:hidden" onClick={() => setMobileOpen(false)} />
           <aside className="fixed inset-y-0 left-0 w-72 max-w-[85vw] z-50 bg-[#FAF7F4] border-r border-stone-200 lg:hidden">
-            <SidebarContent userName={userName} onNavigate={closeMenus} onClose={() => setMobileOpen(false)} onLogout={handleLogout} />
+            <SidebarContent onNavigate={closeMenus} onClose={() => setMobileOpen(false)} />
           </aside>
         </>
       )}
@@ -132,6 +137,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
               {menuOpen && (
                 <div className="absolute right-0 top-full mt-1 w-44 bg-white rounded-xl border border-stone-200 shadow-lg py-1 z-30">
+                  <p className="px-4 pt-2 pb-1.5 text-xs text-stone-400 truncate">Innlogget som {userName}</p>
+                  <div className="border-t border-stone-100 my-1" />
                   <Link
                     href="/dashboard/settings"
                     onClick={() => setMenuOpen(false)}
@@ -158,7 +165,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           </Link>
         </header>
 
-        <main className="flex-1 min-w-0">{children}</main>
+        <ModeTabs />
+        <main className="flex-1 min-w-0 pb-[var(--bottombar-space)]">{children}</main>
+        <MobileBottomBar />
       </div>
     </div>
   )

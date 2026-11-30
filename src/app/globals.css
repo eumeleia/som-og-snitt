@@ -31,3 +31,25 @@ body {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+/* Global strikk/sy mode (src/lib/mode.ts): markup for both modes is rendered and the
+   inactive one hidden, so the right one shows on first paint. */
+html[data-mode="strikk"] [data-mode-only="sy"],
+html[data-mode="sy"] [data-mode-only="strikk"] {
+  display: none !important;
+}
+
+@custom-variant mode-strikk (html[data-mode="strikk"] &);
+@custom-variant mode-sy (html[data-mode="sy"] &);
+
+/* Room for the mobile bottom bar; set on the dashboard layout root only, so the full
+   screen recipe reader never gets it. Fixed elements near the bottom add it too. */
+.has-bottombar {
+  /* 3.5rem row plus the 1px top border of the bar */
+  --bottombar-space: calc(57px + env(safe-area-inset-bottom));
+}
+@media (min-width: 48rem) {
+  .has-bottombar {
+    --bottombar-space: 0px;
+  }
+}

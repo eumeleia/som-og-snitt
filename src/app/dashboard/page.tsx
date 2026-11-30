@@ -11,9 +11,11 @@ import { PROJECT_LIST_SELECT, sortByLastOpened, type ProjectListRow } from '@/ap
 import { coverUrl } from '@/app/strikk/_lib/cover'
 import { hasIndexedDb, idbStore } from '@/app/strikk/_lib/offline'
 import { OfflineBadge, useOfflineReady } from '@/app/strikk/_components/OfflineReady'
+import { ModeToggle } from './_shared/ModeNav'
+import type { Mode } from '@/lib/mode'
 
-// Hjem: strikk til venstre, sying til høyre. Hver side viser de aktive prosjektene, det
-// sist åpnede øverst, og under dem lenkene til den sidens oppskrifter og verktøy.
+// Hjem: den aktive modusens side (global strikk/sy-modus, src/lib/mode.ts). Viser de aktive
+// prosjektene, det sist åpnede øverst, og under dem lenkene til oppskrifter og verktøy.
 
 // Egen, smal spørring: Hjem trenger bare et fåtall felt fra projects, ikke hele
 // ProjectData i projects/page.tsx.
@@ -48,30 +50,12 @@ interface Card {
 
 interface ShortcutLink { href: string; icon: IconName; title: string; text: string }
 
-type Side = 'strikk' | 'sy'
-// On a phone one side is shown at a time; remembered on this device.
-const SIDE_KEY = 'hjem-side'
-
 export default function DashboardHomePage() {
   const router = useRouter()
   const [sying, setSying] = useState<LandingProject[]>([])
   const [strikk, setStrikk] = useState<ProjectListRow[]>([])
   const [loading, setLoading] = useState(true)
-  const [side, setSide] = useState<Side>('strikk')
   const offlineIds = useOfflineReady()
-
-  useEffect(() => {
-    try {
-      // Browser storage can only be read after the first render.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      if (localStorage.getItem(SIDE_KEY) === 'sy') setSide('sy')
-    } catch { /* no storage: start on Strikk */ }
-  }, [])
-
-  function chooseSide(s: Side) {
-    setSide(s)
-    try { localStorage.setItem(SIDE_KEY, s) } catch { /* not remembered */ }
-  }
 
   useEffect(() => {
     Promise.all([
@@ -132,19 +116,11 @@ export default function DashboardHomePage() {
       <h1 className="font-serif text-2xl sm:text-5xl text-stone-800 mb-3 sm:mb-2">Hei Maria!</h1>
       <p className="hidden sm:block text-stone-500 mb-8">Hva vil du jobbe med i dag?</p>
 
+      <ModeToggle className="mb-3 sm:mb-6 sm:max-w-xs" />
       {!loading && (
-        <>
-        <div role="tablist" aria-label="Strikk eller sying" className="lg:hidden flex gap-1 bg-white rounded-xl p-1 border border-stone-200 shadow-sm mb-3">
-          {(['strikk', 'sy'] as const).map(s => (
-            <button key={s} role="tab" aria-selected={side === s} onClick={() => chooseSide(s)}
-              className={`flex-1 h-9 rounded-lg text-sm font-medium transition-colors ${side === s ? 'bg-stone-800 text-white' : 'text-stone-500'}`}>
-              {s === 'strikk' ? 'Strikk' : 'Sying'}
-            </button>
-          ))}
-        </div>
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-10 lg:gap-8">
+        <div>
           <Column
-            hidden={side !== 'strikk'}
+            mode="strikk"
             title="Strikk"
             icon="yarn"
             allHref="/strikk/prosjekter"
@@ -156,7 +132,7 @@ export default function DashboardHomePage() {
             ]}
           />
           <Column
-            hidden={side !== 'sy'}
+            mode="sy"
             title="Sying"
             icon="scissors"
             allHref="/dashboard/projects"
@@ -168,15 +144,14 @@ export default function DashboardHomePage() {
             ]}
           />
         </div>
-        </>
       )}
     </div>
   )
 }
 
-function Column({ hidden, title, icon, allHref, emptyText, cards, links }: {
-  // Hidden on a phone when the other tab is chosen; both always show on a wide screen.
-  hidden: boolean
+function Column({ mode, title, icon, allHref, emptyText, cards, links }: {
+  // Only the active mode's column is shown (CSS, so it is right on first paint).
+  mode: Mode
   title: string
   icon: IconName
   allHref: string
@@ -186,7 +161,7 @@ function Column({ hidden, title, icon, allHref, emptyText, cards, links }: {
 }) {
   const [first, ...rest] = cards
   return (
-    <section className={`${hidden ? 'hidden' : 'flex'} lg:flex flex-col gap-2.5 lg:gap-4 min-w-0`}>
+    <section data-mode-only={mode} className="flex flex-col gap-2.5 lg:gap-4 min-w-0">
       <div className="flex items-center justify-between gap-3">
         <h2 className="font-serif text-xl lg:text-2xl text-stone-800 flex items-center gap-2">
           <NavIcon name={icon} className="w-5 h-5 text-[#8B6340]" />

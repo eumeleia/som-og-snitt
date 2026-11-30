@@ -5,7 +5,9 @@ import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { loadPins, OPEN_SY_PROJECT_EVENT, PIN_EVENT, type MenuPin } from '@/lib/menu-pin'
 import { NavIcon, type IconName } from './DashboardIcons'
-import { STRIKK_SECTIONS } from '@/app/strikk/sections'
+import { STRIKK_NAV } from '@/app/strikk/sections'
+import type { Mode } from '@/lib/mode'
+import { ModeToggle } from './ModeNav'
 
 interface NavLeaf {
   label: string
@@ -25,17 +27,30 @@ interface NavSection {
   children?: NavLeaf[]
 }
 
-// Hjem øverst (under «Festet»), så tre grupper: Sy, Strikk og Broderi. Prosjekter og Lager
-// i Sy har egne undermenyer (status og kategori styres via søkestrengen).
+// Modusbryteren øverst, så «Festet», Hjem og bare den aktive modusens punkter. Begge
+// modusene rendres og den inaktive skjules med CSS (data-mode-only), se src/lib/mode.ts.
+// Prosjekter og Lager i sy har egne undermenyer (status og kategori styres via søkestrengen).
 const HOME: NavSection = { label: 'Hjem', icon: 'home', href: '/dashboard' }
 
 const STRIKK_ICONS: Record<string, IconName> = {
-  '/strikk/oppskrifter': 'book', '/strikk/prosjekter': 'folder', '/strikk/garnlager': 'yarn', '/strikk/gjennomgang': 'check', '/strikk/okefelle': 'plusminus',
+  '/strikk/oppskrifter': 'book', '/strikk/prosjekter': 'folder', '/strikk/garnlager': 'yarn',
 }
 
-const GROUPS: { label: string; sections: NavSection[] }[] = [
+const TECHNIQUES: NavSection = { label: 'Teknikker', icon: 'scissors', href: '/dashboard/techniques' }
+
+// label: null = no heading (the toggle above already says which mode this is).
+const GROUPS: { mode: Mode; label: string | null; sections: NavSection[] }[] = [
   {
-    label: 'Sy',
+    mode: 'strikk',
+    label: null,
+    sections: [
+      ...STRIKK_NAV.map(s => ({ label: s.label, href: s.href, icon: STRIKK_ICONS[s.href] ?? 'yarn' as IconName })),
+      TECHNIQUES,
+    ],
+  },
+  {
+    mode: 'sy',
+    label: null,
     sections: [
       { label: 'Oppskrifter', icon: 'book', href: '/dashboard/recipes' },
       {
@@ -46,7 +61,7 @@ const GROUPS: { label: string; sections: NavSection[] }[] = [
           { label: 'Fullført', href: '/dashboard/projects?status=Fullført', activeQuery: { key: 'status', value: 'Fullført' } },
         ],
       },
-      { label: 'Teknikker', icon: 'scissors', href: '/dashboard/techniques' },
+      TECHNIQUES,
       {
         label: 'Lager', icon: 'box', href: '/dashboard/inventory',
         children: [
@@ -58,10 +73,7 @@ const GROUPS: { label: string; sections: NavSection[] }[] = [
     ],
   },
   {
-    label: 'Strikk',
-    sections: STRIKK_SECTIONS.map(s => ({ label: s.label, href: s.href, icon: STRIKK_ICONS[s.href] ?? 'yarn' })),
-  },
-  {
+    mode: 'sy',
     label: 'Broderi',
     sections: [
       // Exact match, so the two pages below do not light up Mine motiver too.
@@ -143,7 +155,8 @@ function NavRow({ section, isActive, isOpen, onToggle, onNavigate, search }: {
   )
 }
 
-// «Fest til meny»: the pinned knitting and sewing project, at the very top of the menu.
+// «Fest til meny»: the pinned project of the active mode, at the top of the menu. A pin of
+// the other mode is hidden by CSS, and so is the heading when no pin matches.
 function PinnedShortcuts({ onNavigate }: { onNavigate: () => void }) {
   const router = useRouter()
   const pathname = usePathname()
@@ -170,11 +183,13 @@ function PinnedShortcuts({ onNavigate }: { onNavigate: () => void }) {
     else router.push('/dashboard/projects')
   }
 
+  const kinds = new Set(pins.map(p => p.kind))
   return (
-    <div data-pinned-shortcuts className="pb-2 mb-2 border-b border-stone-200 space-y-1">
+    <div data-pinned-shortcuts data-mode-only={kinds.size === 1 ? pins[0].kind : undefined}
+      className="pb-2 mb-2 border-b border-stone-200 space-y-1">
       <p className="px-3 pt-1 text-[11px] uppercase tracking-wide text-stone-400">Festet</p>
       {pins.map(pin => (
-        <button key={pin.kind} onClick={() => open(pin)}
+        <button key={pin.kind} data-mode-only={pin.kind} onClick={() => open(pin)}
           className="w-full flex items-center gap-3 px-3 py-2 rounded-xl text-left text-stone-700 hover:bg-stone-100 transition-colors">
           <NavIcon name={pin.kind === 'strikk' ? 'yarn' : 'scissors'} className="w-5 h-5 flex-shrink-0 text-[#8B6340]" />
           <span className="text-sm font-medium truncate">{pin.name}</span>
@@ -184,11 +199,9 @@ function PinnedShortcuts({ onNavigate }: { onNavigate: () => void }) {
   )
 }
 
-export function SidebarContent({ onNavigate, onClose, onLogout, userName }: {
+export function SidebarContent({ onNavigate, onClose }: {
   onNavigate: () => void
   onClose: () => void
-  onLogout: () => void
-  userName: string
 }) {
   const pathname = usePathname()
   const [manualOpen, setManualOpen] = useState<Record<string, boolean>>({})
@@ -208,9 +221,9 @@ export function SidebarContent({ onNavigate, onClose, onLogout, userName }: {
     return (
       <>
         {row(HOME, search)}
-        {GROUPS.map(g => (
-          <div key={g.label} data-nav-group={g.label} className="pt-2 space-y-0.5">
-            <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-stone-400">{g.label}</p>
+        {GROUPS.map((g, i) => (
+          <div key={i} data-nav-group={g.label ?? g.mode} data-mode-only={g.mode} className="pt-2 space-y-0.5">
+            {g.label && <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-stone-400">{g.label}</p>}
             {g.sections.map(s => row(s, search))}
           </div>
         ))}
@@ -227,38 +240,16 @@ export function SidebarContent({ onNavigate, onClose, onLogout, userName }: {
         <span className="font-serif text-xl text-stone-800">Søm &amp; Snitt</span>
       </div>
 
+      <div className="px-3 pt-3 flex-shrink-0">
+        <ModeToggle />
+      </div>
+
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
         <PinnedShortcuts onNavigate={onNavigate} />
         <Suspense fallback={renderMenu(null)}>
           <ActiveQuery render={search => renderMenu(search)} />
         </Suspense>
       </nav>
-
-      <div className="flex-shrink-0 border-t border-stone-200 p-3 space-y-1">
-        <Link href="/dashboard/settings" onClick={onNavigate}
-          className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${
-            pathname === '/dashboard/settings' ? 'bg-[#F5EFE6] text-stone-800' : 'text-stone-600 hover:bg-stone-100'
-          }`}>
-          <NavIcon name="gear" className="w-5 h-5 flex-shrink-0" />
-          Innstillinger
-        </Link>
-        <Link href="/dashboard/settings" onClick={onNavigate}
-          className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl hover:bg-stone-100 transition-colors">
-          <div className="w-8 h-8 rounded-full bg-[#C9A57A] text-white flex items-center justify-center text-xs font-medium flex-shrink-0">
-            {userName.slice(0, 1).toUpperCase()}
-          </div>
-          <span className="text-sm text-stone-700 truncate flex-1 min-w-0">{userName}</span>
-          <NavIcon name="chevronRight" className="w-4 h-4 text-stone-300 flex-shrink-0" />
-        </Link>
-        {/* Ingen ikon her — ingenting i DashboardIcons betyr "logg ut", og oppgaven ba
-           oss si fra i stedet for å tegne et nytt. Den tomme spaceren holder teksten på
-           linje med Innstillinger/brukerraden over. */}
-        <button onClick={onLogout}
-          className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-stone-600 hover:bg-stone-100 transition-colors text-left">
-          <span className="w-5 h-5 flex-shrink-0" />
-          Logg ut
-        </button>
-      </div>
     </div>
   )
 }

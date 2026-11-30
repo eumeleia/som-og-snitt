@@ -2177,7 +2177,7 @@ function InventoryDetail({ item, onBack, onSaved, onDelete }: {
         />
       )}
       {toast && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-red-600 text-white text-sm px-4 py-2 rounded-lg shadow-lg whitespace-nowrap z-50">
+        <div className="fixed bottom-[calc(1.5rem+var(--bottombar-space,0px))] left-1/2 -translate-x-1/2 bg-red-600 text-white text-sm px-4 py-2 rounded-lg shadow-lg whitespace-nowrap z-50">
           {toast}
         </div>
       )}
@@ -2789,7 +2789,7 @@ function InventoryPageInner() {
 
       {/* Move action bar */}
       {moveMode && (
-        <div className="fixed bottom-0 left-0 right-0 z-40 bg-white border-t border-stone-200 px-4 py-3 flex items-center justify-between gap-3 shadow-lg">
+        <div className="fixed bottom-[var(--bottombar-space,0px)] left-0 right-0 z-40 bg-white border-t border-stone-200 px-4 py-3 flex items-center justify-between gap-3 shadow-lg">
           <span className="text-sm text-stone-600">
             {selectedIds.size} valgt
           </span>
@@ -2835,7 +2835,7 @@ function InventoryPageInner() {
       <button
         onClick={() => setShowKvitteringModal(true)}
         className={`fixed right-24 w-14 h-14 bg-white text-stone-600 border border-stone-200 rounded-full shadow-lg hover:bg-stone-50 transition-all flex items-center justify-center cursor-pointer z-30 ${
-          moveMode ? 'bottom-20' : 'bottom-6'
+          moveMode ? 'bottom-[calc(5rem+var(--bottombar-space,0px))]' : 'bottom-[calc(1.5rem+var(--bottombar-space,0px))]'
         }`}
         aria-label="Importer kvittering"
         title="Importer kvittering"
@@ -2850,7 +2850,7 @@ function InventoryPageInner() {
       <button
         onClick={() => openNew()}
         className={`fixed right-6 w-14 h-14 bg-[#C9A57A] text-white rounded-full shadow-lg hover:bg-[#b8925f] transition-all flex items-center justify-center cursor-pointer z-30 ${
-          moveMode ? 'bottom-20' : 'bottom-6'
+          moveMode ? 'bottom-[calc(5rem+var(--bottombar-space,0px))]' : 'bottom-[calc(1.5rem+var(--bottombar-space,0px))]'
         }`}
         aria-label="Legg til"
       >
