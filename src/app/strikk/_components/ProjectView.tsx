@@ -668,6 +668,7 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
   const pageNow = () => pageAtCenter() ?? 1
   const [tool, setTool] = useState<Tool | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [toolsOpen, setToolsOpen] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [settings, setSettings] = useState<ToolSettings>(() => readLocal('strikk-project-settings', DEFAULT_SETTINGS))
   const [countersVisible, setCountersVisible] = useState(false)
@@ -813,7 +814,7 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
           bottomPadding={countersVisible ? counterHeight : 0}
           onStrokeAdd={s => commitAction([{ type: 'stroke_add', stroke: s }])}
           onStrokeSplits={splits => commitAction(splits.map(x => ({ type: 'stroke_split' as const, id: x.id, parts: x.parts })))}
-          onDrawStart={() => { setSheetOpen(false); setMenuOpen(false) }}
+          onDrawStart={() => { setSheetOpen(false); setMenuOpen(false); setToolsOpen(false) }}
         />
       )}
 
@@ -850,13 +851,14 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
           )}
           {wakeLock === false && <span className="px-2.5 py-1 rounded-full bg-stone-700 text-white text-xs">skjermlås av</span>}
           {pageError && <span role="alert" className="pointer-events-auto px-2.5 py-1 rounded-full bg-red-700 text-white text-xs">{pageError}</span>}
+          {pin.error && <span role="alert" className="pointer-events-auto max-w-[16rem] px-2.5 py-1 rounded-2xl bg-red-700 text-white text-xs">{pin.error}</span>}
           {sizeMessage && (
             <span role="status" className="max-w-[16rem] px-2.5 py-1 rounded-2xl bg-stone-700 text-white text-xs">{sizeMessage}</span>
           )}
         </div>
 
         {pdf.kind === 'ready' && (
-          <div className="absolute right-3 flex flex-col gap-2 items-center" style={{ top: 'calc(env(safe-area-inset-top) + 12px)' }}>
+          <div className="absolute right-3 flex flex-col gap-2 items-end" style={{ top: 'calc(env(safe-area-inset-top) + 12px)' }}>
             <div className="flex gap-2">
               {undoStack.length > 0 && (
                 <RoundButton label={`Angre (${undoStack.length})`} on={false} onClick={undo}>
@@ -874,39 +876,32 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
               <RoundButton label="Tellere" on={countersVisible} onClick={() => setCountersVisible(v => !v)}>
                 <IconCounter />
               </RoundButton>
-              <RoundButton label="Verktøy" on={!menuOpen && tool !== null} onClick={() => setMenuOpen(o => !o)}>
-                {!menuOpen && tool ? <ToolIcon tool={tool} /> : <IconMenu />}
+              <RoundButton label="Meny" on={menuOpen} onClick={() => { setMenuOpen(o => !o); setToolsOpen(false); setSheetOpen(false) }}>
+                <IconMenu />
               </RoundButton>
             </div>
-            {menuOpen && (
-              <div className="self-end flex flex-col gap-2 items-end">
-                <RoundButton label="Markeringstusj" on={tool === 'marker'} onClick={() => toggleTool('marker')}><ToolIcon tool="marker" /></RoundButton>
-                <RoundButton label="Penn" on={tool === 'pen'} onClick={() => toggleTool('pen')}><ToolIcon tool="pen" /></RoundButton>
-                <RoundButton label="Viskelær" on={tool === 'eraser'} onClick={() => toggleTool('eraser')}><ToolIcon tool="eraser" /></RoundButton>
-                <div className="h-px w-8 bg-stone-400 my-1 mr-1.5" />
-                <MenuButton onClick={() => { void markCurrentPage(pageNow()); setMenuOpen(false) }}
-                  title="Merk som gjeldende side" note="Siden midt på skjermen. Prosjektet åpnes der neste gang." />
-                {currentPage !== null && (
-                  <>
-                    <MenuButton onClick={() => {
-                      const el = document.querySelector<HTMLElement>(`[data-page="${currentPage}"]`)
-                      if (el) placeAt(el, 0)
-                      setMenuOpen(false)
-                    }} title={`Gå til gjeldende side (side ${currentPage})`} />
-                    <MenuButton onClick={() => { void markCurrentPage(null); setMenuOpen(false) }} title="Fjern gjeldende side" />
-                  </>
-                )}
-                <MenuButton onClick={() => { void pin.toggle() }} title={pin.label}
-                  note={pin.error ?? 'Snarvei øverst i sidemenyen. Erstatter forrige festede strikkeprosjekt.'} />
-                <div className="h-px w-8 bg-stone-400 my-1 mr-1.5" />
-                <button aria-pressed={jsTwoFinger} onClick={() => setJsTwoFinger(v => !v)}
-                  className="pointer-events-auto w-52 rounded-2xl px-3 py-2 text-left shadow-md border bg-white/95 border-stone-300">
-                  <span className="block text-sm font-medium text-stone-800">{jsTwoFinger ? 'To fingre: app' : 'To fingre: Safari'}</span>
-                  <span className="block text-[11px] leading-snug text-stone-500">Gjelder bare blaing med to fingre på mobil mens et verktøy er på.</span>
-                </button>
-              </div>
-            )}
+            <ToolPicker tool={tool} open={toolsOpen} onOpenChange={setToolsOpen}
+              onPick={t => { toggleTool(t); setToolsOpen(false) }} />
           </div>
+        )}
+
+        {pdf.kind === 'ready' && menuOpen && (
+          <MenuSheet
+            currentPage={currentPage}
+            onGoTo={() => {
+              const el = document.querySelector<HTMLElement>(`[data-page="${currentPage}"]`)
+              if (el) placeAt(el, 0)
+              setMenuOpen(false)
+            }}
+            onSetHere={() => { void markCurrentPage(pageNow()) }}
+            onClear={() => { void markCurrentPage(null) }}
+            pinLabel={pin.label}
+            pinBusy={pin.busy}
+            onPin={() => { void pin.toggle() }}
+            jsTwoFinger={jsTwoFinger}
+            onJsTwoFinger={setJsTwoFinger}
+            onClose={() => setMenuOpen(false)}
+          />
         )}
 
         {pdf.kind === 'ready' && countersVisible && (
@@ -1165,12 +1160,115 @@ function PhotosSection({ projectId }: { projectId: string }) {
   )
 }
 
-function MenuButton({ onClick, title, note }: { onClick: () => void; title: string; note?: string }) {
+const TOOL_LABEL: Record<Tool, string> = { marker: 'Markeringstusj', pen: 'Penn', eraser: 'Viskelær' }
+const TOOLS: Tool[] = ['marker', 'pen', 'eraser']
+
+// One floating button for the drawing tools: shows the active one, and opens to all three.
+// Tapping the active tool again turns it off, as before.
+function ToolPicker({ tool, open, onOpenChange, onPick }: {
+  tool: Tool | null
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onPick: (t: Tool) => void
+}) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    function outside(e: PointerEvent) {
+      if (ref.current && !ref.current.contains(e.target as Node)) onOpenChange(false)
+    }
+    document.addEventListener('pointerdown', outside)
+    return () => document.removeEventListener('pointerdown', outside)
+  }, [open, onOpenChange])
   return (
-    <button onClick={onClick} className="pointer-events-auto w-52 rounded-2xl px-3 py-2 text-left shadow-md border bg-white/95 border-stone-300">
-      <span className="block text-sm font-medium text-stone-800">{title}</span>
-      {note && <span className="block text-[11px] leading-snug text-stone-500">{note}</span>}
-    </button>
+    <div ref={ref} className="flex flex-col gap-2 items-end">
+      <RoundButton label={tool ? `Verktøy: ${TOOL_LABEL[tool]}` : 'Verktøy'} on={tool !== null} onClick={() => onOpenChange(!open)}>
+        <ToolIcon tool={tool ?? 'pen'} />
+      </RoundButton>
+      {open && TOOLS.map(t => (
+        <RoundButton key={t} label={tool === t ? `Slå av ${TOOL_LABEL[t].toLowerCase()}` : TOOL_LABEL[t]} on={tool === t} onClick={() => onPick(t)}>
+          <ToolIcon tool={t} />
+        </RoundButton>
+      ))}
+    </div>
+  )
+}
+
+type HelpKey = 'page' | 'pin' | 'two'
+const HELP: Record<HelpKey, string> = {
+  page: 'Siden midt på skjermen. Prosjektet åpnes der neste gang.',
+  pin: 'Snarvei øverst i sidemenyen. Erstatter forrige festede strikkeprosjekt.',
+  two: 'Gjelder bare blaing med to fingre på mobil mens et verktøy er på. Av: Safari tar bevegelsen.',
+}
+
+// The menu as a bottom sheet: at most half the screen, one line per row, closed by a tap
+// outside. Explanations sit behind «?».
+function MenuSheet({ currentPage, onGoTo, onSetHere, onClear, pinLabel, pinBusy, onPin, jsTwoFinger, onJsTwoFinger, onClose }: {
+  currentPage: number | null
+  onGoTo: () => void
+  onSetHere: () => void
+  onClear: () => void
+  pinLabel: string
+  pinBusy: boolean
+  onPin: () => void
+  jsTwoFinger: boolean
+  onJsTwoFinger: (on: boolean) => void
+  onClose: () => void
+}) {
+  const [help, setHelp] = useState<HelpKey | null>(null)
+  useEffect(() => {
+    function esc(e: KeyboardEvent) { if (e.key === 'Escape') onClose() }
+    document.addEventListener('keydown', esc)
+    return () => document.removeEventListener('keydown', esc)
+  }, [onClose])
+  const helpButton = (k: HelpKey) => (
+    <button onClick={() => setHelp(h => (h === k ? null : k))} aria-expanded={help === k} aria-label="Forklaring"
+      className="shrink-0 w-8 h-8 rounded-full border border-stone-300 text-stone-500 text-sm leading-none">?</button>
+  )
+  const helpText = (k: HelpKey) => help === k && <p className="text-xs leading-snug text-stone-500 pb-2 pr-10">{HELP[k]}</p>
+  const small = 'shrink-0 h-9 px-2 sm:px-3 rounded-lg border border-stone-300 bg-white text-[13px] text-stone-700'
+  return (
+    <>
+      <div data-menu-backdrop className="absolute inset-0 z-30 pointer-events-auto" onClick={onClose} />
+      <div role="dialog" aria-label="Meny" data-menu-sheet
+        className="absolute inset-x-0 bottom-0 z-30 pointer-events-auto max-h-[50%] overflow-y-auto bg-[#FAF7F4] rounded-t-2xl border-t border-stone-300 shadow-[0_-4px_16px_rgba(0,0,0,0.08)] px-4 pt-1"
+        style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 12px)' }}>
+        <div className="mx-auto mt-1 mb-1 h-1 w-10 rounded-full bg-stone-300" aria-hidden />
+
+        <div data-menu-row className="h-12 flex items-center gap-1.5 whitespace-nowrap">
+          <span className="flex-1 min-w-0 truncate text-sm font-medium text-stone-800"
+            aria-label={currentPage !== null ? `Gjeldende side: ${currentPage}` : 'Ingen gjeldende side'}>
+            {currentPage !== null
+              ? <><span className="hidden min-[360px]:inline">Gjeldende side: </span><span className="min-[360px]:hidden">Side </span>{currentPage}</>
+              : <>Ingen <span className="hidden min-[360px]:inline">gjeldende </span>side</>}
+          </span>
+          {currentPage !== null && <button onClick={onGoTo} className={small}>Gå til</button>}
+          <button onClick={onSetHere} className={small}>Sett her</button>
+          {currentPage !== null && <button onClick={onClear} className={small}>Fjern</button>}
+          {helpButton('page')}
+        </div>
+        {helpText('page')}
+
+        <div data-menu-row className="h-12 flex items-center gap-1.5 whitespace-nowrap border-t border-stone-200">
+          <button onClick={onPin} disabled={pinBusy} className="flex-1 min-w-0 h-full text-left truncate text-sm font-medium text-stone-800 disabled:opacity-50">
+            {pinLabel}
+          </button>
+          {helpButton('pin')}
+        </div>
+        {helpText('pin')}
+
+        <p className="pt-3 pb-1 border-t border-stone-200 text-[11px] font-semibold uppercase tracking-wide text-stone-400">Innstillinger</p>
+        <div data-menu-row className="h-12 flex items-center gap-1.5 whitespace-nowrap">
+          <span id="two-finger-label" className="flex-1 min-w-0 truncate text-sm text-stone-800">Appen blar med to fingre</span>
+          <button role="switch" aria-checked={jsTwoFinger} aria-labelledby="two-finger-label" onClick={() => onJsTwoFinger(!jsTwoFinger)}
+            className={`shrink-0 relative w-11 h-7 rounded-full transition-colors ${jsTwoFinger ? 'bg-[#2E5339]' : 'bg-stone-300'}`}>
+            <span className={`absolute top-0.5 left-0.5 w-6 h-6 rounded-full bg-white shadow transition-transform ${jsTwoFinger ? 'translate-x-4' : ''}`} />
+          </button>
+          {helpButton('two')}
+        </div>
+        {helpText('two')}
+      </div>
+    </>
   )
 }
 
