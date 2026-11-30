@@ -37,6 +37,11 @@ export interface YarnData {
   // Migration 032: a carry thread that does not change the gauge (Dale Garn Bling). Missing
   // until the migration has run.
   gauge_neutral?: boolean
+  // Migration 033: approximate price per skein fetched from a shop, beside Maria's own
+  // price_per_skein, which it never replaces. Missing until the migration has run.
+  pris_per_noste?: number | null
+  pris_kilde?: string | null
+  pris_hentet?: string | null
 }
 
 export interface YarnRow extends YarnData {

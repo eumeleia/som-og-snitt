@@ -126,7 +126,7 @@ export default function YarnPicker({ yarns, value, suggestedId, alternatives, am
                   className={`flex-1 min-w-0 text-left truncate text-sm active:bg-stone-50 ${y.id === value ? 'font-medium text-stone-900' : 'text-stone-800'}`}>
                   {yarnLabel(y)}
                 </button>
-                <YarnFavoriteStar yarnId={y.id} favorite={y.favorite} pricePerSkein={y.price_per_skein}
+                <YarnFavoriteStar yarnId={y.id} favorite={y.favorite} pricePerSkein={y.price_per_skein} fetchedPrice={y.pris_per_noste} fetchedSource={y.pris_kilde}
                   onChange={patch => onYarnUpdated?.(y.id, patch)} />
               </li>
             ))}

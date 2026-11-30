@@ -48,6 +48,9 @@ describe('skeinsNeeded and estimatedCost', () => {
     const a = { amount: 120, amount_max: null, unit: 'g' as const }
     expect(skeinsNeeded(a, { skein_weight_g: 50 })).toBe(2.4)
     expect(estimatedCost(a, { skein_weight_g: 50, price_per_skein: 89 })).toBe(267) // ceil(2.4) * 89
+    // A fetched shop price is used only when Maria has not entered her own.
+    expect(estimatedCost(a, { skein_weight_g: 50, price_per_skein: null, pris_per_noste: 59 })).toBe(177)
+    expect(estimatedCost(a, { skein_weight_g: 50, price_per_skein: 89, pris_per_noste: 59 })).toBe(267)
   })
 
   it('is null without a price or without a way to convert to skeins', () => {

@@ -10,11 +10,15 @@ async function patchYarn(id: string, body: { favorite?: boolean | null; price_pe
 }
 
 // Stjerne for favoritt og et lite prisfelt (kr per nøste), brukt overalt et garn vises:
-// i garnvelgeren i prosjektet og i garnfilteret i oppskriftene.
-export default function YarnFavoriteStar({ yarnId, favorite, pricePerSkein, onChange }: {
+// i garnlageret, i alternativene, i garnvelgeren i prosjektet og i garnfilteret i
+// oppskriftene. Ved siden av feltet vises prisen hentet fra en butikk (migrasjon 033), med
+// butikken i grått under. Feltet er Marias eget; den hentede prisen fyller det aldri.
+export default function YarnFavoriteStar({ yarnId, favorite, pricePerSkein, fetchedPrice, fetchedSource, onChange }: {
   yarnId: string
   favorite: boolean | null
   pricePerSkein: number | null
+  fetchedPrice?: number | null
+  fetchedSource?: string | null
   onChange: (next: { favorite?: boolean | null; price_per_skein?: number | null }) => void
 }) {
   const [price, setPrice] = useState(pricePerSkein?.toString() ?? '')
@@ -51,6 +55,17 @@ export default function YarnFavoriteStar({ yarnId, favorite, pricePerSkein, onCh
         onKeyDown={e => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }}
         className="w-20 h-7 px-1.5 rounded-md border border-stone-200 bg-white text-base sm:text-xs text-stone-700"
       />
+      {fetchedSource && <FetchedPrice price={fetchedPrice ?? null} source={fetchedSource} />}
+    </span>
+  )
+}
+
+function FetchedPrice({ price, source }: { price: number | null; source: string }) {
+  const kr = price === null ? null : Number(price)
+  return (
+    <span className="flex flex-col leading-tight min-w-0 max-w-[8rem]" title={source}>
+      <span className="text-xs text-stone-600 whitespace-nowrap">{kr === null ? '–' : `ca. ${kr.toLocaleString('nb-NO', { maximumFractionDigits: 2 })} kr`}</span>
+      <span className="text-[10px] text-stone-400 truncate">{source}</span>
     </span>
   )
 }

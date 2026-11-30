@@ -280,7 +280,7 @@ export function FilterSheet({ filter, onChange, recipes, yarns, onYarnUpdated, s
                     className="flex-1 min-w-0 text-left truncate text-sm text-stone-800 active:bg-stone-50">
                     {yarnLabel(y)}
                   </button>
-                  <YarnFavoriteStar yarnId={y.id} favorite={y.favorite} pricePerSkein={y.price_per_skein}
+                  <YarnFavoriteStar yarnId={y.id} favorite={y.favorite} pricePerSkein={y.price_per_skein} fetchedPrice={y.pris_per_noste} fetchedSource={y.pris_kilde}
                     onChange={patch => onYarnUpdated(y.id, patch)} />
                 </li>
               ))}

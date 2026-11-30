@@ -112,7 +112,7 @@ function AlternativeCard({ a, target, ownedByYarn, onYarnUpdated }: {
                   {yarnLabel(m.yarn)}{strandText(m)}
                   {owned > 0 && <span className="block text-xs text-emerald-700">Du har {owned} nøste{owned === 1 ? '' : 'r'} på lager</span>}
                 </span>
-                <YarnFavoriteStar yarnId={m.yarn.id} favorite={m.yarn.favorite} pricePerSkein={m.yarn.price_per_skein}
+                <YarnFavoriteStar yarnId={m.yarn.id} favorite={m.yarn.favorite} pricePerSkein={m.yarn.price_per_skein} fetchedPrice={m.yarn.pris_per_noste} fetchedSource={m.yarn.pris_kilde}
                   onChange={patch => onYarnUpdated(m.yarn.id, patch)} />
               </div>
               {/* A combination's members are not compared one by one with a single yarn. */}

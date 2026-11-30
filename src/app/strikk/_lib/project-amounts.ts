@@ -32,11 +32,16 @@ export function skeinsNeeded(a: Pick<AmountData, 'amount' | 'amount_max' | 'unit
   return n / yarn.skein_weight_g
 }
 
-// Ca. kostnad for en mengde garn, forutsatt oppgitt pris per nøste. Rundet opp til nærmeste
-// nøste før den ganges med prisen, siden man ikke kan kjøpe en brøkdel av et nøste.
-export function estimatedCost(a: Pick<AmountData, 'amount' | 'amount_max' | 'unit'>, yarn: { skein_weight_g: number | null; price_per_skein: number | null }): number | null {
-  if (yarn.price_per_skein === null) return null
+// Ca. kostnad for en mengde garn. Rundet opp til nærmeste nøste før den ganges med prisen,
+// siden man ikke kan kjøpe en brøkdel av et nøste. Marias egen pris går foran prisen hentet
+// fra en butikk.
+export function estimatedCost(
+  a: Pick<AmountData, 'amount' | 'amount_max' | 'unit'>,
+  yarn: { skein_weight_g: number | null; price_per_skein: number | null; pris_per_noste?: number | null },
+): number | null {
+  const price = yarn.price_per_skein ?? yarn.pris_per_noste ?? null
+  if (price === null) return null
   const skeins = skeinsNeeded(a, yarn)
   if (skeins === null) return null
-  return Math.ceil(skeins) * yarn.price_per_skein
+  return Math.ceil(skeins) * price
 }

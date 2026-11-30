@@ -409,7 +409,7 @@ export default function GarnlagerList() {
                       <div className="flex items-center gap-2">
                         <div className="flex-1 min-w-0 text-base text-stone-800 truncate">{name}</div>
                         {oneYarn && (
-                          <YarnFavoriteStar yarnId={y.id} favorite={y.favorite} pricePerSkein={y.price_per_skein}
+                          <YarnFavoriteStar yarnId={y.id} favorite={y.favorite} pricePerSkein={y.price_per_skein} fetchedPrice={y.pris_per_noste} fetchedSource={y.pris_kilde}
                             onChange={patch => onYarnUpdated(y.id, patch)} />
                         )}
                       </div>
@@ -537,7 +537,7 @@ function StashListRow({ row, busy, error, assignedOpen, confirmingDelete, yarn, 
           {row.leftover_g ? `rest ~${row.leftover_g} g` : ''}
         </span>
         {yarn && !hideYarnControls && (
-          <YarnFavoriteStar yarnId={yarn.id} favorite={yarn.favorite} pricePerSkein={yarn.price_per_skein}
+          <YarnFavoriteStar yarnId={yarn.id} favorite={yarn.favorite} pricePerSkein={yarn.price_per_skein} fetchedPrice={yarn.pris_per_noste} fetchedSource={yarn.pris_kilde}
             onChange={patch => onYarnUpdated(yarn.id, patch)} />
         )}
         <button onClick={onUnapprove} title="Tilbake til gjennomgang" className="text-xs text-stone-400 hover:text-stone-600">↩</button>
