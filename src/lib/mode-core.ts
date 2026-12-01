@@ -6,11 +6,11 @@ export const MODES: readonly Mode[] = ['strikk', 'sy']
 export const MODE_STORAGE_KEY = 'mode'
 export const DEFAULT_MODE: Mode = 'strikk'
 
-// Pages that belong to one mode. Everything else (Hjem, Teknikker, Innstillinger, the
-// admin tools) is shared and keeps whatever mode is active.
+// Pages that belong to one mode. Everything else (Hjem, Innstillinger, the admin tools) is
+// shared and keeps whatever mode is active. Teknikker is sewing.
 const MODE_PREFIXES: Record<Mode, readonly string[]> = {
   strikk: ['/strikk'],
-  sy: ['/dashboard/recipes', '/dashboard/projects', '/dashboard/inventory', '/dashboard/embroidery', '/dashboard/oppskrifter'],
+  sy: ['/dashboard/recipes', '/dashboard/projects', '/dashboard/inventory', '/dashboard/embroidery', '/dashboard/oppskrifter', '/dashboard/techniques'],
 }
 
 export function isMode(v: unknown): v is Mode {

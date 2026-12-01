@@ -50,7 +50,6 @@ const GROUPS: { mode: Mode; label: string | null; sections: NavSection[] }[] = [
     label: null,
     sections: [
       ...STRIKK_NAV.map(s => ({ label: s.label, href: s.href, icon: STRIKK_ICONS[s.href] ?? 'yarn' as IconName })),
-      TECHNIQUES,
     ],
   },
   {
