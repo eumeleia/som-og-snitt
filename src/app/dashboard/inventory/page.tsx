@@ -272,7 +272,11 @@ function InventoryCard({ item, onEdit, onDelete, onArchive, selectable, selected
         </div>
       </div>
 
-      <div className="px-3 py-2 flex items-center justify-between border-t border-stone-100 min-w-0">
+      {/* Room at the ends for the archive and delete buttons in the corners, so they do not
+          lie on the amount and the category. */}
+      <div className={`py-2 flex items-center justify-between border-t border-stone-100 min-w-0 ${
+        selectable ? 'px-3' : `${onArchive ? 'pl-9' : 'pl-3'} pr-9`
+      }`}>
         <div className="text-xs text-stone-500 truncate min-w-0 mr-1 flex-1 flex items-center gap-1.5">
           {d.hex && (
             <span
@@ -312,6 +316,7 @@ function InventoryCard({ item, onEdit, onDelete, onArchive, selectable, selected
           )}
           <button
             onClick={e => { e.stopPropagation(); onDelete() }}
+            aria-label={`Slett ${d.navn || 'varen'}`}
             className="absolute bottom-1 right-1.5 z-10 p-1.5 rounded-lg hover:bg-red-50 text-stone-300 hover:text-red-400 transition-colors"
           >
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -2586,6 +2591,17 @@ function InventoryPageInner() {
               {visArkiverte ? 'Skjul arkiverte' : `Vis arkiverte (${antallArkiverte})`}
             </button>
           )}
+          {/* Was a second round button by the + in the corner; one floating button is enough. */}
+          <button
+            onClick={() => setShowKvitteringModal(true)}
+            className="ml-auto px-3 h-9 text-sm rounded-xl border border-stone-200 bg-white text-stone-600 hover:border-stone-400 transition-colors flex items-center gap-1.5"
+          >
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden>
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
+                d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+            </svg>
+            Importer kvittering
+          </button>
         </div>
       </div>
 
@@ -2610,7 +2626,7 @@ function InventoryPageInner() {
       )}
 
       {/* Grid */}
-      <main className="w-full min-w-0 max-w-6xl mx-auto px-4 sm:px-6 pb-24">
+      <div className="w-full min-w-0 max-w-6xl mx-auto px-4 sm:px-6 pb-24">
         {loading ? (
           <div className="flex justify-center py-32">
             <div className="w-8 h-8 border-2 border-stone-300 border-t-stone-700 rounded-full animate-spin" />
@@ -2785,7 +2801,7 @@ function InventoryPageInner() {
             ))}
           </div>
         )}
-      </main>
+      </div>
 
       {/* Move action bar */}
       {moveMode && (
@@ -2830,21 +2846,6 @@ function InventoryPageInner() {
           onCancel={() => setDeleteId(null)}
         />
       )}
-
-      {/* Importer kvittering */}
-      <button
-        onClick={() => setShowKvitteringModal(true)}
-        className={`fixed right-24 w-14 h-14 bg-white text-stone-600 border border-stone-200 rounded-full shadow-lg hover:bg-stone-50 transition-all flex items-center justify-center cursor-pointer z-30 ${
-          moveMode ? 'bottom-[calc(5rem+var(--bottombar-space,0px))]' : 'bottom-[calc(1.5rem+var(--bottombar-space,0px))]'
-        }`}
-        aria-label="Importer kvittering"
-        title="Importer kvittering"
-      >
-        <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
-            d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-        </svg>
-      </button>
 
       {/* FAB */}
       <button

@@ -3501,7 +3501,7 @@ export default function EmbroideryPage() {
       </div>
 
       {/* Grid */}
-      <main className="w-full max-w-6xl mx-auto px-4 sm:px-6 pb-24 overflow-x-hidden">
+      <div className="w-full max-w-6xl mx-auto px-4 sm:px-6 pb-24 overflow-x-hidden">
         {loading ? (
           <div className="flex justify-center py-32">
             <div className="w-8 h-8 border-2 border-stone-300 border-t-stone-700 rounded-full animate-spin" />
@@ -3563,7 +3563,7 @@ export default function EmbroideryPage() {
             </SortableContext>
           </DndContext>
         )}
-      </main>
+      </div>
 
       {/* Selection mode floating bar */}
       {selectionMode && (

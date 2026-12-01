@@ -140,7 +140,10 @@ function ProjectsPageInner() {
                 status === s ? 'bg-stone-800 text-white shadow-sm' : 'text-stone-500 hover:text-stone-700'
               }`}>
               {STATUS_LABEL[s]}
-              <span className={`ml-1 text-xs ${status === s ? 'text-white/60' : 'text-stone-400'}`}>{counts[s]}</span>
+              {/* No number until the projects are in: 0 would be wrong for a moment. */}
+              {loading
+                ? <><span aria-hidden className={`ml-1 inline-block w-2.5 h-2.5 rounded-sm align-middle animate-pulse ${status === s ? 'bg-white/30' : 'bg-stone-200'}`} /><span className="sr-only">, laster</span></>
+                : <span className={`ml-1 text-xs ${status === s ? 'text-white/60' : 'text-stone-400'}`}>{counts[s]}</span>}
             </button>
           ))}
         </div>
@@ -218,9 +221,11 @@ function ProjectCard({ project, photo, offline }: { project: ProjectListRow; pho
           <p className="text-xs text-stone-500 truncate mt-0.5">{project.strikk_oppskrift.title}</p>
         )}
         {project.size_label && <p className="text-xs text-stone-400 truncate">{project.size_label}</p>}
-        {/* No status badge: the tab above already says which status these cards have. The
-            row keeps room for the «Oppskrift» button in the corner. */}
-        {(offline || project.oppskrift_id) && <div className="mt-2 h-8 flex items-center">{offline && <OfflineBadge />}</div>}
+        {/* No status badge: the tab above already says which status these cards have. «Uten
+            nett» gets a line of its own, since it does not fit beside the «Oppskrift» button on a
+            narrow card; the empty row keeps room for that button in the corner. */}
+        {offline && <div className="mt-1.5"><OfflineBadge /></div>}
+        {project.oppskrift_id && <div className="mt-2 h-8" />}
       </Link>
       {/* Straight to the recipe in the project, next to the status. A sibling of the card
           link, since one link cannot hold another. */}

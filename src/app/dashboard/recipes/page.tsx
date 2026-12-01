@@ -298,14 +298,26 @@ function StarRating({ rating, onRate, size = 'md' }: {
   const [hovered, setHovered] = useState(0)
   const displayed = (onRate ? hovered : 0) || rating
   const szCls = size === 'sm' ? 'w-3.5 h-3.5' : 'w-5 h-5'
+  if (!onRate) {
+    return (
+      <div role="img" aria-label={rating ? `${rating} av 5 stjerner` : 'Ingen stjerner'} className="flex items-center gap-0.5">
+        {[1, 2, 3, 4, 5].map(n => (
+          <svg key={n} viewBox="0 0 20 20" aria-hidden className={`${szCls} ${n <= rating ? 'text-amber-400' : 'text-stone-300'}`}
+            fill={n <= rating ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={1.5}>
+            <path strokeLinecap="round" strokeLinejoin="round" d={STAR_PATH} />
+          </svg>
+        ))}
+      </div>
+    )
+  }
   return (
-    <div className="flex items-center gap-0.5">
+    <div role="group" aria-label="Stjerner" className="flex items-center gap-0.5">
       {[1, 2, 3, 4, 5].map(n => (
-        <button key={n} type="button" disabled={!onRate}
-          onClick={() => onRate?.(rating === n ? 0 : n)}
-          onMouseEnter={() => onRate && setHovered(n)}
-          onMouseLeave={() => onRate && setHovered(0)}
-          className={`${szCls} transition-transform ${onRate ? 'cursor-pointer hover:scale-110 active:scale-95' : 'cursor-default'}`}
+        <button key={n} type="button" aria-label={`${n} av 5 stjerner`} aria-pressed={n <= rating}
+          onClick={() => onRate(rating === n ? 0 : n)}
+          onMouseEnter={() => setHovered(n)}
+          onMouseLeave={() => setHovered(0)}
+          className={`${szCls} transition-transform cursor-pointer hover:scale-110 active:scale-95`}
         >
           <svg viewBox="0 0 20 20" className={`w-full h-full ${n <= displayed ? 'text-amber-400' : 'text-stone-300'}`}
             fill={n <= displayed ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={1.5}>
@@ -391,6 +403,7 @@ function RecipeCard({ recipe, onEdit, onDelete, dragHandle }: {
 
       <button
         onClick={e => { e.stopPropagation(); onDelete() }}
+        aria-label={`Slett ${d.name || 'oppskriften'}`}
         className="absolute bottom-1 right-1.5 z-10 p-1.5 rounded-lg hover:bg-red-50 text-stone-300 hover:text-red-400 transition-colors"
       >
         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -2587,10 +2600,20 @@ export default function RecipesPage() {
 
           {orderSaving && <span className="text-xs text-stone-400 ml-1">Lagrer…</span>}
           {!orderSaving && orderSaved && <span className="text-xs text-emerald-500 font-medium ml-1">Lagret ✓</span>}
+          {/* The pattern generator. Was a second round button by the + in the corner. */}
+          <Link
+            href="/dashboard/oppskrifter/ny"
+            className="ml-auto px-3 h-9 text-sm rounded-xl border border-stone-200 bg-white text-stone-600 hover:border-stone-400 transition-colors flex items-center gap-1.5"
+          >
+            <svg className="w-4 h-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden>
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+            </svg>
+            Lag ny oppskrift
+          </Link>
         </div>
       </div>
 
-      <main className="w-full max-w-6xl mx-auto px-4 sm:px-6 pb-24 overflow-x-hidden">
+      <div className="w-full max-w-6xl mx-auto px-4 sm:px-6 pb-24 overflow-x-hidden">
         {loading ? (
           <div className="flex justify-center py-32">
             <div className="w-8 h-8 border-2 border-stone-300 border-t-stone-700 rounded-full animate-spin" />
@@ -2629,7 +2652,7 @@ export default function RecipesPage() {
             </SortableContext>
           </DndContext>
         )}
-      </main>
+      </div>
 
       {showNewModal && (
         <NewRecipeModal
@@ -2644,17 +2667,6 @@ export default function RecipesPage() {
           onCancel={() => setDeleteId(null)}
         />
       )}
-
-      {/* Lag ny oppskrift — mønstergenerator */}
-      <Link
-        href="/dashboard/oppskrifter/ny"
-        className="fixed bottom-[calc(1.5rem+var(--bottombar-space,0px))] right-24 flex items-center gap-2 px-4 h-14 bg-stone-700 text-white rounded-full shadow-lg hover:bg-stone-800 transition-all text-sm font-medium z-30 whitespace-nowrap"
-      >
-        <svg className="w-4 h-4 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-        </svg>
-        <span className="hidden sm:inline">Lag ny oppskrift</span>
-      </Link>
 
       {/* FAB */}
       <button

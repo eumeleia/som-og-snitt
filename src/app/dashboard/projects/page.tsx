@@ -348,6 +348,7 @@ function ProjectCard({ project, onEdit, onDelete, onOpenRecipePdf, isFetchingPdf
 
       <button
         onClick={e => { e.stopPropagation(); onDelete() }}
+        aria-label={`Slett ${d.name || 'prosjektet'}`}
         className="absolute bottom-1 right-1.5 z-10 p-1.5 rounded-lg hover:bg-red-50 text-stone-300 hover:text-red-400 transition-colors"
       >
         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -3655,7 +3656,7 @@ function ProjectsPageInner() {
         </div>
       </div>
 
-      <main className="w-full max-w-6xl mx-auto px-4 sm:px-6 pb-24 overflow-x-hidden">
+      <div className="w-full max-w-6xl mx-auto px-4 sm:px-6 pb-24 overflow-x-hidden">
         {loading ? (
           <div className="flex justify-center py-32">
             <div className="w-8 h-8 border-2 border-stone-300 border-t-stone-700 rounded-full animate-spin" />
@@ -3695,7 +3696,7 @@ function ProjectsPageInner() {
             </SortableContext>
           </DndContext>
         )}
-      </main>
+      </div>
 
       {showNewModal && (
         <NewProjectModal

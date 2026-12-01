@@ -132,6 +132,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <div ref={menuRef} className="relative">
               <button
                 onClick={() => setMenuOpen(o => !o)}
+                aria-label="Konto"
                 aria-expanded={menuOpen}
                 aria-haspopup="true"
                 className="flex items-center gap-1 px-2.5 py-1.5 text-xs sm:text-sm text-stone-500 hover:bg-stone-100 rounded-lg transition-colors min-h-[44px]"

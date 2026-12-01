@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef, useId } from 'react'
 import { useHistoryVisning } from '../_shared/useHistoryVisning'
 import { supabase } from '@/lib/supabase'
 
@@ -36,7 +36,12 @@ const KATEGORIER = [
   'Tilpasning/passform',
   'Kanting & avslutning',
   'Pynt & detaljer',
+  'Strikk',
 ]
+
+// The sewing machine fields, gathered in «Maskininnstillinger». Closed unless one has a value.
+const MASKINFELT = ['stingtype', 'stinglengde', 'stingbredde', 'naal', 'traad', 'trykkfot', 'hastighet'] as const
+const harMaskinverdi = (d: TechniqueData) => MASKINFELT.some(k => (d[k] ?? '').trim() !== '')
 
 // Backwards compat: read categories as array regardless of old/new format
 function toKategorier(d: TechniqueData): string[] {
@@ -98,6 +103,7 @@ function KategoriPicker({ value, onChange }: {
           onChange={e => setCustomInput(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addCustom() } }}
           placeholder="Legg til egen kategori…"
+          aria-label="Egen kategori"
           autoComplete="off"
           className="flex-1 px-3 py-1.5 border border-stone-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-stone-200"
         />
@@ -112,7 +118,7 @@ function KategoriPicker({ value, onChange }: {
           {customCats.map(k => (
             <span key={k} className="flex items-center gap-1 px-2.5 py-1 bg-stone-100 rounded-lg text-xs text-stone-700">
               {k}
-              <button type="button" onClick={() => onChange(value.filter(x => x !== k))}
+              <button type="button" onClick={() => onChange(value.filter(x => x !== k))} aria-label={`Fjern kategorien ${k}`}
                 className="text-stone-400 hover:text-stone-700 transition-colors leading-none">×</button>
             </span>
           ))}
@@ -149,8 +155,9 @@ function NewTechniqueModal({ onCreate, onClose }: {
         <h2 className="font-serif text-2xl text-stone-700 mb-5">Ny teknikk</h2>
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs text-stone-500 mb-1">Navn *</label>
+            <label htmlFor="ny-teknikk-navn" className="block text-xs text-stone-500 mb-1">Navn *</label>
             <input
+              id="ny-teknikk-navn"
               value={navn}
               onChange={e => setNavn(e.target.value)}
               placeholder="f.eks. «Franskt innlegg», «Blind-søm»"
@@ -235,9 +242,7 @@ function TechniqueCard({ technique, onEdit, onDelete }: {
             )}
           </div>
         )}
-        {d.fremgangsmaat && (
-          <p className="mt-2 text-xs text-stone-400 line-clamp-2 leading-relaxed flex-1">{d.fremgangsmaat}</p>
-        )}
+        {d.fremgangsmaat ? <CardText text={d.fremgangsmaat} /> : <div className="flex-1" />}
         {d.videoUrl && (
           <div className="mt-2 flex items-center gap-1.5 text-xs text-[#C9A57A]">
             <svg className="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 24 24">
@@ -250,6 +255,7 @@ function TechniqueCard({ technique, onEdit, onDelete }: {
 
       <button
         onClick={e => { e.stopPropagation(); onDelete() }}
+        aria-label={`Slett ${d.navn || 'teknikken'}`}
         className="absolute bottom-1 right-1.5 z-10 p-1.5 rounded-lg hover:bg-red-50 text-stone-300 hover:text-red-400 transition-colors"
       >
         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -258,6 +264,38 @@ function TechniqueCard({ technique, onEdit, onDelete }: {
         </svg>
       </button>
     </article>
+  )
+}
+
+// The steps on a card: at most three lines, so the cards line up, with «Vis mer» when the
+// text is longer. Measured with a ResizeObserver, since the width decides where it breaks.
+function CardText({ text }: { text: string }) {
+  const ref = useRef<HTMLParagraphElement>(null)
+  const [overflows, setOverflows] = useState(false)
+  const [open, setOpen] = useState(false)
+  const id = useId()
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const ro = new ResizeObserver(() => { if (!open) setOverflows(el.scrollHeight > el.clientHeight + 1) })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [open, text])
+  return (
+    <div className="mt-2 flex-1 min-h-0">
+      <p ref={ref} id={id}
+        className={`text-xs text-stone-500 leading-relaxed whitespace-pre-line ${open ? '' : 'overflow-hidden'}`}
+        style={open ? undefined : { maxHeight: '4.875em', ...(overflows ? { maskImage: 'linear-gradient(to bottom, black 60%, transparent)', WebkitMaskImage: 'linear-gradient(to bottom, black 60%, transparent)' } : {}) }}>
+        {text}
+      </p>
+      {(overflows || open) && (
+        <button type="button" aria-expanded={open} aria-controls={id}
+          onClick={e => { e.stopPropagation(); setOpen(o => !o) }}
+          className="mt-0.5 text-xs text-[#8B6340] underline underline-offset-2">
+          {open ? 'Vis mindre' : 'Vis mer'}
+        </button>
+      )}
+    </div>
   )
 }
 
@@ -270,13 +308,15 @@ function Field({ label, value, onChange, placeholder, hint }: {
   placeholder?: string
   hint?:        string
 }) {
+  const id = useId()
   return (
     <div>
-      <label className="block text-xs text-stone-500 mb-1">
+      <label htmlFor={id} className="block text-xs text-stone-500 mb-1">
         {label}
         {hint && <span className="ml-1 text-stone-300">({hint})</span>}
       </label>
       <input
+        id={id}
         value={value}
         onChange={e => onChange(e.target.value)}
         placeholder={placeholder}
@@ -299,6 +339,8 @@ function TechniqueDetail({ technique, onBack, onSaved, onDelete }: {
   const pendingRef              = useRef<TechniqueData>(technique.data)
   const timerRef                = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idRef                   = useRef(technique.id)
+  const [maskinOpen, setMaskinOpen] = useState(() => harMaskinverdi(technique.data))
+  const maskinId                = useId()
 
   function update(patch: Partial<TechniqueData>) {
     setForm(f => {
@@ -327,6 +369,7 @@ function TechniqueDetail({ technique, onBack, onSaved, onDelete }: {
       {/* Sub-header */}
       <div className="max-w-3xl mx-auto px-4 sm:px-6 py-3 flex items-center gap-3">
         <button onClick={() => { if (timerRef.current) { clearTimeout(timerRef.current); flush() } onBack() }}
+          aria-label="Tilbake til teknikkene"
           className="p-2 rounded-xl hover:bg-stone-100 text-stone-500 transition-colors">
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M15 19l-7-7 7-7" />
@@ -336,7 +379,7 @@ function TechniqueDetail({ technique, onBack, onSaved, onDelete }: {
           <h2 className="font-serif text-xl text-stone-700 truncate">{d.navn || 'Uten navn'}</h2>
         </div>
         <SaveIndicator status={saveStatus} />
-        <button onClick={onDelete}
+        <button onClick={onDelete} aria-label={`Slett ${d.navn || 'teknikken'}`}
           className="p-2 rounded-xl text-stone-300 hover:text-red-400 hover:bg-red-50 transition-colors">
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
@@ -360,34 +403,12 @@ function TechniqueDetail({ technique, onBack, onSaved, onDelete }: {
           </div>
         </section>
 
-        {/* Symaskin-innstillinger */}
-        <section className="bg-white rounded-2xl border border-stone-100 shadow-sm p-5 space-y-4">
-          <h3 className="font-serif text-lg text-stone-700">Symaskin-innstillinger</h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <Field label="Stingtype" value={d.stingtype ?? ''} onChange={v => update({ stingtype: v })}
-              placeholder="f.eks. Rett stingtype, Sikksakk" />
-            <div className="grid grid-cols-2 gap-3">
-              <Field label="Stinglengde" value={d.stinglengde ?? ''} onChange={v => update({ stinglengde: v })}
-                placeholder="2,5 mm" />
-              <Field label="Stingbredde" value={d.stingbredde ?? ''} onChange={v => update({ stingbredde: v })}
-                placeholder="3 mm" />
-            </div>
-            <Field label="Nål" value={d.naal ?? ''} onChange={v => update({ naal: v })}
-              placeholder="f.eks. Universal 80/12, Stretch 75" />
-            <Field label="Tråd" value={d.traad ?? ''} onChange={v => update({ traad: v })}
-              placeholder="f.eks. Gutermann polyester 100m" />
-            <Field label="Trykk­fot" value={d.trykkfot ?? ''} onChange={v => update({ trykkfot: v })}
-              placeholder="f.eks. Standard, Sipper­fot, Blindsøm" />
-            <Field label="Hastighet / andre innstillinger" value={d.hastighet ?? ''} onChange={v => update({ hastighet: v })}
-              placeholder="f.eks. Lav hastighet, speil" />
-          </div>
-        </section>
-
         {/* Fremgangsmåte */}
         <section className="bg-white rounded-2xl border border-stone-100 shadow-sm p-5 space-y-3">
           <h3 className="font-serif text-lg text-stone-700">Fremgangsmåte</h3>
           <p className="text-xs text-stone-400">Skriv steg for steg. Du kan bruke linjeskift mellom steg.</p>
           <textarea
+            aria-label="Fremgangsmåte"
             value={d.fremgangsmaat ?? ''}
             onChange={e => update({ fremgangsmaat: e.target.value })}
             placeholder="1. Fest med tøyesterft…&#10;2. Sy med 1 cm søm­tillæg…"
@@ -400,9 +421,10 @@ function TechniqueDetail({ technique, onBack, onSaved, onDelete }: {
         <section className="bg-white rounded-2xl border border-stone-100 shadow-sm p-5 space-y-4">
           <h3 className="font-serif text-lg text-stone-700">Video & notater</h3>
           <div>
-            <label className="block text-xs text-stone-500 mb-1">Video-URL</label>
+            <label htmlFor="teknikk-video" className="block text-xs text-stone-500 mb-1">Videolenke</label>
             <div className="flex gap-2 items-center">
               <input
+                id="teknikk-video"
                 value={d.videoUrl ?? ''}
                 onChange={e => update({ videoUrl: e.target.value })}
                 placeholder="https://youtube.com/…"
@@ -420,8 +442,9 @@ function TechniqueDetail({ technique, onBack, onSaved, onDelete }: {
             </div>
           </div>
           <div>
-            <label className="block text-xs text-stone-500 mb-1">Notater</label>
+            <label htmlFor="teknikk-notater" className="block text-xs text-stone-500 mb-1">Notater</label>
             <textarea
+              id="teknikk-notater"
               value={d.notater ?? ''}
               onChange={e => update({ notater: e.target.value })}
               placeholder="Egne observasjoner, tips, fallgruver…"
@@ -429,6 +452,42 @@ function TechniqueDetail({ technique, onBack, onSaved, onDelete }: {
               className="w-full px-3 py-2.5 border border-stone-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-stone-200 resize-y"
             />
           </div>
+        </section>
+
+        {/* Maskininnstillinger: the sewing machine fields, last and closed unless one has a value,
+            so a new or a knitting technique starts with what it needs. */}
+        <section className="bg-white rounded-2xl border border-stone-100 shadow-sm p-5 space-y-4">
+          <h3 className="font-serif text-lg text-stone-700">
+            <button type="button" onClick={() => setMaskinOpen(o => !o)} aria-expanded={maskinOpen} aria-controls={maskinId}
+              className="w-full flex items-center justify-between gap-3 text-left">
+              Maskininnstillinger
+              <svg className={`w-5 h-5 text-stone-400 transition-transform ${maskinOpen ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden>
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M19 9l-7 7-7-7" />
+              </svg>
+            </button>
+          </h3>
+          {maskinOpen && (
+            <div id={maskinId}>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <Field label="Stingtype" value={d.stingtype ?? ''} onChange={v => update({ stingtype: v })}
+                placeholder="f.eks. Rett stingtype, Sikksakk" />
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Stinglengde" value={d.stinglengde ?? ''} onChange={v => update({ stinglengde: v })}
+                  placeholder="2,5 mm" />
+                <Field label="Stingbredde" value={d.stingbredde ?? ''} onChange={v => update({ stingbredde: v })}
+                  placeholder="3 mm" />
+              </div>
+              <Field label="Nål" value={d.naal ?? ''} onChange={v => update({ naal: v })}
+                placeholder="f.eks. Universal 80/12, Stretch 75" />
+              <Field label="Tråd" value={d.traad ?? ''} onChange={v => update({ traad: v })}
+                placeholder="f.eks. Gutermann polyester 100m" />
+              <Field label="Trykk­fot" value={d.trykkfot ?? ''} onChange={v => update({ trykkfot: v })}
+                placeholder="f.eks. Standard, Sipper­fot, Blindsøm" />
+              <Field label="Hastighet / andre innstillinger" value={d.hastighet ?? ''} onChange={v => update({ hastighet: v })}
+                placeholder="f.eks. Lav hastighet, speil" />
+              </div>
+            </div>
+          )}
         </section>
 
       </div>
@@ -578,6 +637,7 @@ export default function TechniquesPage() {
     <>
       {/* Search + filters */}
       <div className="w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 mb-0 space-y-3 overflow-hidden">
+        <h1 className="font-serif text-2xl text-stone-800">Teknikker</h1>
         <div className="relative w-full min-w-0">
           <svg className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400 pointer-events-none"
             fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -597,17 +657,18 @@ export default function TechniquesPage() {
           <div className="relative" ref={katDropdownRef}>
             <button
               onClick={() => setKatDropdownOpen(o => !o)}
-              className={`relative w-9 h-9 flex items-center justify-center rounded-xl border transition-colors ${
+              aria-expanded={katDropdownOpen} aria-haspopup="true"
+              className={`relative h-9 px-3 flex items-center justify-center gap-1.5 rounded-xl border text-sm transition-colors ${
                 katFilter !== 'Alle'
                   ? 'bg-stone-100 text-stone-800 border-stone-300'
                   : 'bg-white text-stone-500 border-stone-200 hover:border-stone-400'
               }`}
-              title="Filter"
             >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden>
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
                   d="M3 4a1 1 0 011-1h16a1 1 0 011 1v2.586a1 1 0 01-.293.707l-6.414 6.414a1 1 0 00-.293.707V17l-4 4v-6.586a1 1 0 00-.293-.707L3.293 7.293A1 1 0 013 6.586V4z" />
               </svg>
+              {katFilter === 'Alle' ? 'Kategori' : katFilter}
               {katFilter !== 'Alle' && (
                 <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-[#C9A57A] rounded-full" />
               )}
@@ -651,17 +712,18 @@ export default function TechniquesPage() {
           <div className="relative" ref={sortDropdownRef}>
             <button
               onClick={() => setSortDropdownOpen(o => !o)}
-              className={`relative w-9 h-9 flex items-center justify-center rounded-xl border transition-colors ${
+              aria-expanded={sortDropdownOpen} aria-haspopup="true"
+              className={`relative h-9 px-3 flex items-center justify-center gap-1.5 rounded-xl border text-sm transition-colors ${
                 sort !== 'newest'
                   ? 'bg-stone-100 text-stone-800 border-stone-300'
                   : 'bg-white text-stone-500 border-stone-200 hover:border-stone-400'
               }`}
-              title="Sortering"
             >
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden>
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
                   d="M3 7h18M6 12h12M9 17h6" />
               </svg>
+              Sortering
               {sort !== 'newest' && (
                 <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-stone-600 rounded-full" />
               )}
@@ -691,7 +753,7 @@ export default function TechniquesPage() {
       </div>
 
       {/* Grid */}
-      <main className="w-full max-w-6xl mx-auto px-4 sm:px-6 pb-24 overflow-x-hidden">
+      <div className="w-full max-w-6xl mx-auto px-4 sm:px-6 pb-24 overflow-x-hidden">
         {loading ? (
           <div className="flex justify-center py-32">
             <div className="w-8 h-8 border-2 border-stone-300 border-t-stone-700 rounded-full animate-spin" />
@@ -723,7 +785,7 @@ export default function TechniquesPage() {
             ))}
           </div>
         )}
-      </main>
+      </div>
 
       {showNew && (
         <NewTechniqueModal onCreate={createItem} onClose={closeToBase} />

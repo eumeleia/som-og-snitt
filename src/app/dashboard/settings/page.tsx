@@ -105,7 +105,7 @@ async function slaOppKunNummer(kilde: string): Promise<BackfillTilstand> {
     if (j.tilstand === 'funnet' && typeof j.produkt?.sidenummer === 'string' && j.produkt.sidenummer.trim()) {
       return { fase: 'bekreftet', sidenummer: j.produkt.sidenummer, produktUrl: j.produkt.url }
     }
-    if (j.tilstand === 'funnet')     return { fase: 'uavklart', grunn: 'siden har ikke et produktnummer (sku/mpn)' }
+    if (j.tilstand === 'funnet')     return { fase: 'uavklart', grunn: 'siden viser ikke noe produktnummer' }
     if (j.tilstand === 'ikkeFunnet') return { fase: 'uavklart', grunn: 'siden fantes ikke' }
     if (j.tilstand === 'flereTreff') return { fase: 'uavklart', grunn: 'flere treff' }
     return { fase: 'uavklart', grunn: typeof j.melding === 'string' ? j.melding : 'oppslag feilet' }
@@ -201,18 +201,18 @@ function BackfillProduktnummer() {
     const t = tilstander[rad.id]
     if (!t) return kjorer ? 'venter…' : ''
     if (t.fase === 'slaarOpp')  return 'slår opp…'
-    if (t.fase === 'bekreftet') return `bekreftet: ${t.sidenummer}`
-    return `uavklart — ${t.grunn}`
+    if (t.fase === 'bekreftet') return `funnet: ${t.sidenummer}`
+    return `ikke funnet — ${t.grunn}`
   }
 
   return (
     <section className="bg-white rounded-2xl border border-stone-100 p-5 shadow-sm space-y-4">
       <div>
-        <h2 className="font-medium text-stone-800">Etterfyll produktnummer</h2>
+        <h3 className="font-medium text-stone-800">Hent produktnummer for eldre varer</h3>
         <p className="text-sm text-stone-500 mt-0.5">
-          Engangsjobb: slår opp produktnummer for gamle lagerrader som har produktsiden
-          liggende i kilde, men mangler produktnummer. Tørrkjøringen skriver ingenting —
-          «Skriv til lageret» dukker opp når rapporten står klar.
+          Noen eldre varer i lageret har en lenke til butikkens side, men mangler produktnummer.
+          Denne slår opp nummeret på butikkens side. «Sjekk først» endrer ingenting; når
+          oversikten er klar, kan du velge «Skriv til lageret».
         </p>
       </div>
 
@@ -221,7 +221,7 @@ function BackfillProduktnummer() {
         disabled={kjorer}
         className="px-4 py-2 text-sm rounded-xl bg-stone-800 text-white hover:bg-stone-700 transition-colors disabled:opacity-40"
       >
-        {kjorer ? 'Slår opp…' : 'Tørrkjør'}
+        {kjorer ? 'Slår opp…' : 'Sjekk først (endrer ingenting)'}
       </button>
 
       {feilmelding && <p className="text-xs text-red-500">{feilmelding}</p>}
@@ -235,15 +235,15 @@ function BackfillProduktnummer() {
       {gruppert && !kjorer && (
         <div className="space-y-3">
           <p className="text-sm text-stone-600">
-            Bekreftet: {bekreftetRader.length} · Uavklart: {uavklartCount} · Hoppet over:
-            annen URL {gruppert.annenUrl.length}, ikke URL {gruppert.ikkeUrl.length}, tom kilde {gruppert.tomKilde.length}
+            Funnet: {bekreftetRader.length} · Ikke funnet: {uavklartCount} · Hoppet over:
+            lenke til en annen butikk {gruppert.annenUrl.length}, ikke en lenke {gruppert.ikkeUrl.length}, ingen kilde {gruppert.tomKilde.length}
           </p>
 
           <BackfillRadListe tittel="Har nummer fra før" rader={gruppert.harNummer} />
-          <BackfillRadListe tittel="Selfmade-URL i kilde" rader={gruppert.selfmade} ekstra={tilstandTekst} />
-          <BackfillRadListe tittel="Annen URL i kilde" rader={gruppert.annenUrl} />
-          <BackfillRadListe tittel="Tekst i kilde som ikke er en URL" rader={gruppert.ikkeUrl} />
-          <BackfillRadListe tittel="Tom kilde" rader={gruppert.tomKilde} />
+          <BackfillRadListe tittel="Lenke til Selfmade" rader={gruppert.selfmade} ekstra={tilstandTekst} />
+          <BackfillRadListe tittel="Lenke til en annen butikk" rader={gruppert.annenUrl} />
+          <BackfillRadListe tittel="Kilden er ikke en lenke" rader={gruppert.ikkeUrl} />
+          <BackfillRadListe tittel="Ingen kilde" rader={gruppert.tomKilde} />
 
           {bekreftetRader.length > 0 && !skrevet && (
             <button
@@ -385,7 +385,7 @@ function BildeBackfill() {
     }
     setSkriver(false)
     setSkrevet(true)
-    setSkriveMelding(`Lagret ${antallLagret} ${antallLagret === 1 ? 'bilde' : 'bilder'} permanent i Supabase Storage.`)
+    setSkriveMelding(`Lagret ${antallLagret} ${antallLagret === 1 ? 'bilde' : 'bilder'} i appen.`)
   }
 
   const okRader  = gruppert ? gruppert.eksternUrl.filter(r => tilstander[r.id]?.fase === 'ok') : []
@@ -395,20 +395,19 @@ function BildeBackfill() {
     const t = tilstander[rad.id]
     if (!t) return kjorer ? 'venter…' : ''
     if (t.fase === 'sjekker') return 'sjekker…'
-    if (t.fase === 'ok')      return 'svarer — kan hentes'
-    if (t.fase === 'lagret')  return 'lagret permanent'
-    return `død — ${t.grunn}`
+    if (t.fase === 'ok')      return 'finnes, kan lagres'
+    if (t.fase === 'lagret')  return 'lagret i appen'
+    return `finnes ikke lenger — ${t.grunn}`
   }
 
   return (
     <section className="bg-white rounded-2xl border border-stone-100 p-5 shadow-sm space-y-4">
       <div>
-        <h2 className="font-medium text-stone-800">Etterfyll produktbilder</h2>
+        <h3 className="font-medium text-stone-800">Lagre produktbildene i appen</h3>
         <p className="text-sm text-stone-500 mt-0.5">
-          Engangsjobb: laster ned eksterne produktbilder og lagrer dem permanent i
-          Supabase Storage, i stedet for at lagervaren peker videre til selgerens egen
-          server. Tørrkjøringen laster ikke opp noe — den sjekker bare hvilke URL-er som
-          fortsatt svarer. «Skriv til lageret» dukker opp når rapporten står klar.
+          Noen varer viser bildet rett fra butikkens nettside, og det forsvinner hvis butikken
+          fjerner siden. Denne lagrer en kopi av bildet i appen. «Sjekk først» endrer ingenting,
+          den ser bare hvilke bilder som fortsatt finnes; deretter kan du lagre dem.
         </p>
       </div>
 
@@ -417,7 +416,7 @@ function BildeBackfill() {
         disabled={kjorer}
         className="px-4 py-2 text-sm rounded-xl bg-stone-800 text-white hover:bg-stone-700 transition-colors disabled:opacity-40"
       >
-        {kjorer ? 'Sjekker…' : 'Tørrkjør'}
+        {kjorer ? 'Sjekker…' : 'Sjekk først (endrer ingenting)'}
       </button>
 
       {feilmelding && <p className="text-xs text-red-500">{feilmelding}</p>}
@@ -431,13 +430,13 @@ function BildeBackfill() {
       {gruppert && !kjorer && (
         <div className="space-y-3">
           <p className="text-sm text-stone-600">
-            Svarer og kan hentes: {okRader.length} · Døde URL-er: {dodeRader.length} · Hoppet over:
-            allerede i Supabase {gruppert.iSupabase.length}, ingen bilde {gruppert.ingenBilde.length}
+            Kan lagres: {okRader.length} · Finnes ikke lenger: {dodeRader.length} · Hoppet over:
+            allerede lagret i appen {gruppert.iSupabase.length}, uten bilde {gruppert.ingenBilde.length}
           </p>
 
-          <BackfillRadListe tittel="Allerede i Supabase" rader={gruppert.iSupabase} />
-          <BackfillRadListe tittel="Ekstern URL" rader={gruppert.eksternUrl} ekstra={tilstandTekst} />
-          <BackfillRadListe tittel="Ingen bilde" rader={gruppert.ingenBilde} />
+          <BackfillRadListe tittel="Allerede lagret i appen" rader={gruppert.iSupabase} />
+          <BackfillRadListe tittel="Bilde på butikkens nettside" rader={gruppert.eksternUrl} ekstra={tilstandTekst} />
+          <BackfillRadListe tittel="Uten bilde" rader={gruppert.ingenBilde} />
 
           {okRader.length > 0 && !skrevet && (
             <button
@@ -496,7 +495,7 @@ function SettingsContent() {
   const flash = searchParams.get('drive')
 
   return (
-    <main className="max-w-xl mx-auto px-4 py-8 space-y-6">
+    <div className="max-w-xl mx-auto px-4 py-8 space-y-6">
       <h1 className="font-serif text-2xl text-stone-800">Innstillinger</h1>
 
       {flash === 'connected' && (
@@ -528,7 +527,7 @@ function SettingsContent() {
         {drive === null ? (
           <div className="h-10 bg-stone-50 rounded-xl animate-pulse" />
         ) : drive.connected ? (
-          <div className="space-y-3">
+          <div className="flex flex-col items-start gap-3">
             <div className="flex items-center gap-2 text-sm text-green-700">
               <span className="w-2 h-2 rounded-full bg-green-500 flex-shrink-0" />
               Tilkoblet
@@ -538,7 +537,7 @@ function SettingsContent() {
                 href={kvitteringsmappeUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-sm text-stone-500 hover:text-stone-700 underline underline-offset-2"
+                className="block text-sm text-stone-500 hover:text-stone-700 underline underline-offset-2"
               >
                 Åpne kvitteringsmappen i Drive
               </a>
@@ -567,9 +566,16 @@ function SettingsContent() {
         )}
       </section>
 
-      <BackfillProduktnummer />
-      <BildeBackfill />
-    </main>
+      {/* Jobs run once in a while to tidy old data; kept out of the way, at the bottom. */}
+      <section aria-labelledby="vedlikehold" className="space-y-4 pt-4 border-t border-stone-200">
+        <div>
+          <h2 id="vedlikehold" className="font-serif text-xl text-stone-800">Vedlikehold</h2>
+          <p className="text-sm text-stone-500 mt-0.5">Opprydding i eldre lagerdata. Trengs sjelden.</p>
+        </div>
+        <BackfillProduktnummer />
+        <BildeBackfill />
+      </section>
+    </div>
   )
 }
 
