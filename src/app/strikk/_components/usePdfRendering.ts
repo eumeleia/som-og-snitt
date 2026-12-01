@@ -7,7 +7,7 @@
 // on a 3× iPhone would need ~17 MP, more than Safari draws, so only the visible part
 // is rendered sharp. The old canvas stays, CSS-scaled, until its replacement is ready.
 
-import { useEffect, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 
 const DPR_CAP = 3
@@ -78,8 +78,17 @@ export function usePdfRendering(
   pageEls: RefObject<Map<number, HTMLDivElement>>,
   containerRef: RefObject<HTMLDivElement | null>,
   logTag: string,
+  // Told whether a page's base canvas was drawn or failed, so a blank page can be explained.
+  // Held in a ref, so a new function does not restart the rendering.
+  onBaseRender?: (num: number, ok: boolean) => void,
 ) {
+  const onBaseRenderRef = useRef(onBaseRender)
+  useLayoutEffect(() => { onBaseRenderRef.current = onBaseRender })
   useEffect(() => {
+    // A failed redraw of a page that still shows its old canvas is not reported: it is not blank.
+    const report = (job: Job, ok: boolean) => {
+      if (job.kind === 'base' && (ok || !base.has(job.num))) onBaseRenderRef.current?.(job.num, ok)
+    }
     const els = pageEls.current
     const base = new Map<number, Layer>()
     const detail = new Map<number, Layer>()
@@ -188,7 +197,7 @@ export function usePdfRendering(
         const vis = job.kind === 'detail' ? visibleRect(el) : null
         if (vis && coversRect(job.rect, vis)) job = { ...job, rect: vis }
         if (pixels(job.rect, job.scale) > room) {
-          if (room < 100_000) { failed.add(key(job)); return }
+          if (room < 100_000) { failed.add(key(job)); report(job, false); return }
           job = { ...job, scale: cappedScale(job.scale, size, job.rect, room) }
         }
       }
@@ -201,6 +210,7 @@ export function usePdfRendering(
       if (!ctx) {
         free(canvas)
         failed.add(key(job))
+        report(job, false)
         return
       }
       canvas.className = 'absolute block'
@@ -223,6 +233,7 @@ export function usePdfRendering(
         if ((err as { name?: string })?.name !== 'RenderingCancelledException') {
           console.error(logTag, job.num, err)
           failed.add(key(job))
+          report(job, false)
         }
         return
       } finally {
@@ -240,6 +251,7 @@ export function usePdfRendering(
       if (job.kind === 'base') slot.prepend(canvas)
       else slot.append(canvas)
       if (prev) free(prev.canvas)
+      report(job, true)
       map.set(job.num, { canvas, target: job.target, rect: job.rect, wantPx: width * height < wantPx * 0.99 ? wantPx : undefined })
     }
 

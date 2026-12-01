@@ -68,7 +68,58 @@ const DEFAULT_SETTINGS: ToolSettings = {
 
 const UI_KEY = 'strikk-project-ui'
 const DEFAULT_UI: { jsTwoFinger: boolean; sizeMarks: boolean; lastTool: Tool } = { jsTwoFinger: false, sizeMarks: true, lastTool: 'marker' }
-const SIZE_MESSAGE_MS = 5000
+// Size, pin and «Gjeldende side» messages go away after this; a page that cannot be shown does not.
+const MESSAGE_MS = 5000
+
+// The top bar: buttons at the safe area + BAR_TOP, then BAR_BOTTOM below. The space above
+// page 1 uses the same height, so the first lines can be read with the bar hidden.
+const BAR_TOP = 12
+const BAR_BUTTON = 44
+const BAR_BOTTOM = 8
+const BAR_HEIGHT = `calc(env(safe-area-inset-top) + ${BAR_TOP + BAR_BUTTON + BAR_BOTTOM}px)`
+const HIDE_AFTER_PX = 24
+const SHOW_AFTER_PX = 8
+
+// Hides the top bar while scrolling down and brings it back on the first stroke up.
+// Off until the document is placed, so the jump to the reading position does not hide it.
+function useBarHidden(enabled: boolean, locked: boolean) {
+  const [hidden, setHidden] = useState(false)
+  const lockedRef = useRef(locked)
+  useLayoutEffect(() => { lockedRef.current = locked })
+  useEffect(() => {
+    if (!enabled) return
+    const vv = window.visualViewport
+    // The top of what is on screen, also while pinch-zoomed.
+    const pos = () => (vv ? vv.pageTop : window.scrollY)
+    let last = pos()
+    let run = 0
+    function onScroll() {
+      const y = pos()
+      const dy = y - last
+      last = y
+      // Safari's bounce past either end is not a scroll by Maria.
+      const max = document.documentElement.scrollHeight - (vv ? vv.height : window.innerHeight)
+      if (y < 0 || y > max || dy === 0) return
+      if (lockedRef.current) { run = 0; return }
+      run = Math.sign(dy) === Math.sign(run) ? run + dy : dy
+      if (run > HIDE_AFTER_PX) setHidden(true)
+      else if (run < -SHOW_AFTER_PX) setHidden(false)
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    vv?.addEventListener('scroll', onScroll)
+    return () => {
+      window.removeEventListener('scroll', onScroll)
+      vv?.removeEventListener('scroll', onScroll)
+    }
+  }, [enabled])
+  // Everything that locks the bar is opened from the bar, so it is never hidden then.
+  return hidden && !locked
+}
+
+function pageList(pages: number[]): string {
+  if (pages.length === 1) return `Side ${pages[0]}`
+  return `Sidene ${pages.slice(0, -1).join(', ')} og ${pages[pages.length - 1]}`
+}
 
 function readLocal<T>(key: string, fallback: T): T {
   try {
@@ -730,7 +781,7 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
 
   useEffect(() => {
     if (!sizeMessage) return
-    const t = setTimeout(() => setSizeMessage(null), SIZE_MESSAGE_MS)
+    const t = setTimeout(() => setSizeMessage(null), MESSAGE_MS)
     return () => clearTimeout(t)
   }, [sizeMessage])
 
@@ -808,6 +859,29 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
   }
 
   const onCounterHeight = useCallback((h: number) => setCounterHeight(h), [])
+  const barHidden = useBarHidden(placed && pdf.kind === 'ready', tool !== null || toolMenuOpen || menuOpen || sheetOpen || calcOpen)
+
+  // Pages whose canvas could not be drawn; each stays listed until it is drawn.
+  const [brokenPages, setBrokenPages] = useState<number[]>([])
+  const onPageRender = useCallback((num: number, ok: boolean) => {
+    setBrokenPages(ps => {
+      if (ok) return ps.includes(num) ? ps.filter(p => p !== num) : ps
+      return ps.includes(num) ? ps : [...ps, num].sort((a, b) => a - b)
+    })
+  }, [])
+
+  const [pinErrorHidden, setPinErrorHidden] = useState(false)
+  useEffect(() => {
+    if (!pin.error || pinErrorHidden) return
+    const t = setTimeout(() => setPinErrorHidden(true), MESSAGE_MS)
+    return () => clearTimeout(t)
+  }, [pin.error, pinErrorHidden])
+  useEffect(() => {
+    if (!pageError) return
+    const t = setTimeout(() => setPageError(null), MESSAGE_MS)
+    return () => clearTimeout(t)
+  }, [pageError])
+  const pinError = pinErrorHidden ? null : pin.error
   const drawTool: DrawTool | null = tool === 'marker' || tool === 'pen' ? tool : null
   const active = drawTool ? settings[drawTool] : settings.pen
   const unsaved = queue.pending > 0 && (queue.failed || (typeof navigator !== 'undefined' && !navigator.onLine))
@@ -829,6 +903,8 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
           width={active.width}
           jsTwoFingerScroll={jsTwoFinger}
           bottomPadding={countersVisible ? counterHeight : 0}
+          topPadding={BAR_HEIGHT}
+          onPageRender={onPageRender}
           onStrokeAdd={s => commitAction([{ type: 'stroke_add', stroke: s }])}
           onStrokeSplits={splits => commitAction(splits.map(x => ({ type: 'stroke_split' as const, id: x.id, parts: x.parts })))}
           onDrawStart={() => { setSheetOpen(false); setMenuOpen(false); setToolMenuOpen(false) }}
@@ -856,32 +932,28 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
           transformOrigin: '0 0',
         }}
       >
-        <div className="absolute left-3 flex flex-col gap-1 items-start" style={{ top: 'calc(env(safe-area-inset-top) + 12px)' }}>
-          <button onClick={onBack} aria-label="Tilbake til prosjektet"
-            className="pointer-events-auto w-11 h-11 rounded-full flex items-center justify-center shadow-md border bg-white/95 border-stone-300 text-stone-700">
-            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-              <path d="M15 19l-7-7 7-7" />
-            </svg>
-          </button>
-          {unsaved && (
-            <span className="pointer-events-auto px-2.5 py-1 rounded-full bg-red-700 text-white text-xs">ikke lagret ({queue.pending})</span>
-          )}
-          {wakeLock === false && <span className="px-2.5 py-1 rounded-full bg-stone-700 text-white text-xs">skjermlås av</span>}
-          {pageError && <span role="alert" className="pointer-events-auto px-2.5 py-1 rounded-full bg-red-700 text-white text-xs">{pageError}</span>}
-          {pin.error && <span role="alert" className="pointer-events-auto max-w-[16rem] px-2.5 py-1 rounded-2xl bg-red-700 text-white text-xs">{pin.error}</span>}
-          {sizeMessage && (
-            <span role="status" className="max-w-[16rem] px-2.5 py-1 rounded-2xl bg-stone-700 text-white text-xs">{sizeMessage}</span>
-          )}
-        </div>
-
         {pdf.kind === 'ready' && toolMenuOpen && (
           // Catches the tap that closes the menu, so it does not draw on the page.
           <div data-tool-menu-backdrop className="absolute inset-0 z-[5] pointer-events-auto" onClick={() => setToolMenuOpen(false)} />
         )}
 
-        {pdf.kind === 'ready' && (
-          <div className="absolute right-3 z-10 flex flex-col gap-2 items-end" style={{ top: 'calc(env(safe-area-inset-top) + 12px)' }}>
-            <div data-top-bar className="flex gap-2">
+        <div data-top-bar inert={barHidden} aria-hidden={barHidden || undefined}
+          className={`absolute inset-x-0 top-0 z-10 flex items-start gap-2 px-3 bg-[#FAF7F4]/95 backdrop-blur border-b border-stone-300 transition-transform duration-200 ${
+            barHidden ? '-translate-y-full pointer-events-none' : 'pointer-events-auto'
+          }`}
+          style={{ height: BAR_HEIGHT, paddingTop: `calc(env(safe-area-inset-top) + ${BAR_TOP}px)` }}>
+          <button onClick={onBack} aria-label="Tilbake til prosjektet"
+            className="shrink-0 w-11 h-11 rounded-full flex items-center justify-center shadow-md border bg-white/95 border-stone-300 text-stone-700">
+            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+              <path d="M15 19l-7-7 7-7" />
+            </svg>
+          </button>
+          <div data-bar-status className="flex-1 min-w-0 h-11 flex flex-col items-center justify-center gap-0.5">
+            {wakeLock === false && <span className="max-w-full truncate px-2 py-0.5 rounded-full bg-stone-700 text-white text-[11px] leading-tight">skjermlås av</span>}
+            {unsaved && <span className="max-w-full truncate px-2 py-0.5 rounded-full bg-red-700 text-white text-[11px] leading-tight">ikke lagret ({queue.pending})</span>}
+          </div>
+          {pdf.kind === 'ready' && (
+            <div data-bar-buttons className="relative shrink-0 flex gap-2">
               <RoundButton
                 label={tool ? `Slå av ${TOOL_LABEL[tool].toLowerCase()}` : `Slå på ${TOOL_LABEL[lastTool].toLowerCase()}`}
                 on={tool !== null} onClick={toggleMarking}>
@@ -897,21 +969,41 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
               <RoundButton label="Meny" on={toolMenuOpen} onClick={() => { setToolMenuOpen(o => !o); setMenuOpen(false); setSheetOpen(false) }}>
                 <IconMenu />
               </RoundButton>
+              {toolMenuOpen && (
+                <div className="absolute right-0 top-full mt-2">
+                  <ToolMenu
+                    tool={tool}
+                    undoCount={undoStack.length}
+                    onUndo={undo}
+                    onPick={pickTool}
+                    onCalc={() => { setToolMenuOpen(false); setCalcOpen(true) }}
+                    sizeLabel={canMarkSize ? sizeLabels[sizeIndex!] : null}
+                    sizeMarksOn={sizeMarksOn}
+                    onToggleSize={toggleSizeMarks}
+                    onSheet={() => { setToolMenuOpen(false); setMenuOpen(true) }}
+                    onClose={() => setToolMenuOpen(false)}
+                  />
+                </div>
+              )}
             </div>
-            {toolMenuOpen && (
-              <ToolMenu
-                tool={tool}
-                undoCount={undoStack.length}
-                onUndo={undo}
-                onPick={pickTool}
-                onCalc={() => { setToolMenuOpen(false); setCalcOpen(true) }}
-                sizeLabel={canMarkSize ? sizeLabels[sizeIndex!] : null}
-                sizeMarksOn={sizeMarksOn}
-                onToggleSize={toggleSizeMarks}
-                onSheet={() => { setToolMenuOpen(false); setMenuOpen(true) }}
-                onClose={() => setToolMenuOpen(false)}
-              />
+          )}
+        </div>
+
+        {(sizeMessage || pinError || pageError || brokenPages.length > 0) && (
+          // At the bottom, above the counters. While a sheet is up, the errors of «Sett her» and
+          // «Fest til meny» would be hidden behind it, so then under the top bar. Taps go through.
+          <div data-messages className="absolute inset-x-0 z-[35] flex flex-col items-center gap-1.5 px-4 pointer-events-none"
+            style={menuOpen || sheetOpen || calcOpen
+              ? { top: `calc(${BAR_HEIGHT} + 8px)` }
+              : { bottom: countersVisible ? counterHeight + 8 : 'max(env(safe-area-inset-bottom), 12px)' }}>
+            {brokenPages.length > 0 && (
+              <span role="alert" className="max-w-full px-3 py-1.5 rounded-2xl bg-red-700 text-white text-xs shadow-md">
+                {pageList(brokenPages)} kunne ikke vises
+              </span>
             )}
+            {pageError && <span role="alert" className="max-w-full px-3 py-1.5 rounded-2xl bg-red-700 text-white text-xs shadow-md">{pageError}</span>}
+            {pinError && <span role="alert" className="max-w-full px-3 py-1.5 rounded-2xl bg-red-700 text-white text-xs shadow-md">{pinError}</span>}
+            {sizeMessage && <span role="status" className="max-w-full px-3 py-1.5 rounded-2xl bg-stone-700 text-white text-xs shadow-md">{sizeMessage}</span>}
           </div>
         )}
 
@@ -927,7 +1019,7 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
             onClear={() => { void markCurrentPage(null) }}
             pinLabel={pin.label}
             pinBusy={pin.busy}
-            onPin={() => { void pin.toggle() }}
+            onPin={() => { setPinErrorHidden(false); void pin.toggle() }}
             jsTwoFinger={jsTwoFinger}
             onJsTwoFinger={setJsTwoFinger}
             onClose={() => setMenuOpen(false)}

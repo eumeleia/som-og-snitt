@@ -40,6 +40,9 @@ interface Props {
   width: number
   jsTwoFingerScroll: boolean
   bottomPadding: number
+  // Space above the first page only, scrolled away with it. Default: the safe area.
+  topPadding?: string
+  onPageRender?: (num: number, ok: boolean) => void
   onStrokeAdd: (stroke: Stroke) => void
   // One eraser drag, which may cut several strokes: one call, so it is one undo step.
   onStrokeSplits: (splits: { id: string; parts: Stroke[] }[]) => void
@@ -141,7 +144,7 @@ interface Drawing {
 
 export default function PdfPages({
   doc, sizes, strokes, sizeMarks, currentPage, initialPage, initialOffset = 0, onPlaced, tool, color, width, jsTwoFingerScroll, bottomPadding,
-  onStrokeAdd, onStrokeSplits, onDrawStart,
+  topPadding = 'env(safe-area-inset-top)', onPageRender, onStrokeAdd, onStrokeSplits, onDrawStart,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const pageEls = useRef(new Map<number, HTMLDivElement>())
@@ -178,7 +181,7 @@ export default function PdfPages({
   }, [doc])
 
   // ---- Rendering: see usePdfRendering ----
-  usePdfRendering(doc, sizes, pageEls, containerRef, TAG)
+  usePdfRendering(doc, sizes, pageEls, containerRef, TAG, onPageRender)
 
   // ---- Drawing ----
   function livePath(d: Drawing) {
@@ -338,7 +341,7 @@ export default function PdfPages({
       ref={containerRef}
       className="flex flex-col gap-1.5"
       style={{
-        paddingTop: 'env(safe-area-inset-top)',
+        paddingTop: topPadding,
         paddingBottom: bottomPadding,
         touchAction: tool ? 'pinch-zoom' : 'auto',
         userSelect: 'none',
