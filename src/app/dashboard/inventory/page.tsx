@@ -1540,7 +1540,10 @@ function InventoryDetail({ item, onBack, onSaved, onDelete }: {
   const itemIdRef    = useRef<string>(item.id)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingRef   = useRef<InventoryItemData>(form)
-  const isMounted    = useRef(false)
+  // The form as it is in the database: as it was read, then as last saved. A save is
+  // scheduled only when the form differs from it, so opening a view never saves, however
+  // many times the effect runs (twice in development, again on a remount).
+  const savedJson    = useRef(JSON.stringify(form))
 
   function upd(patch: Partial<InventoryItemData>) {
     setForm(f => {
@@ -1629,6 +1632,7 @@ function InventoryDetail({ item, onBack, onSaved, onDelete }: {
     try {
       const { error } = await supabase.from('inventory').update({ data }).eq('id', itemIdRef.current)
       if (error) throw error
+      savedJson.current = JSON.stringify(data)
       setSaveStatus('saved')
       onSaved()
       setTimeout(() => setSaveStatus(s => s === 'saved' ? 'idle' : s), 2000)
@@ -1639,10 +1643,21 @@ function InventoryDetail({ item, onBack, onSaved, onDelete }: {
   }
 
   useEffect(() => {
-    if (!isMounted.current) { isMounted.current = true; return }
+    if (JSON.stringify(form) === savedJson.current) {
+      // Changed and changed back before the save: nothing to save, and no «Lagrer…» left.
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+        queueMicrotask(() => setSaveStatus(s => (s === 'saving' ? 'idle' : s)))
+      }
+      return
+    }
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
     setSaveStatus('saving')
-    saveTimerRef.current = setTimeout(() => doSave(pendingRef.current), 600)
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null
+      doSave(pendingRef.current)
+    }, 600)
     return () => { if (saveTimerRef.current) clearTimeout(saveTimerRef.current) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form])
