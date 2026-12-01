@@ -82,6 +82,7 @@ export default function GarnlagerList() {
   const [statusFilter, setStatusFilter] = useState<Set<LagerStatus>>(new Set(LAGER_STATUSES))
   const [sort, setSort] = useState<Sort>('navn')
   const [sizeFilter, setSizeFilter] = useState('')
+  const [filtersOpen, setFiltersOpen] = useState(false)
 
   const [addOpen, setAddOpen] = useState(false)
   const [addNotice, setAddNotice] = useState<string | null>(null)
@@ -287,7 +288,10 @@ export default function GarnlagerList() {
     const leftover = row.leftover_g && y.skein_weight_g ? (row.leftover_g / y.skein_weight_g) * y.meterage_m : 0
     return row.skein_count * y.meterage_m + leftover
   }
-  const activeMore = [fiberFilter, gaugeMin || gaugeMax, onlyLeftover, onlyFavorite].filter(Boolean).length
+  // What the filter button counts: status when not all three are on, and each of the rest.
+  const activeFilters = [statusFilter.size < LAGER_STATUSES.length, fiberFilter, gaugeMin || gaugeMax, onlyLeftover, onlyFavorite].filter(Boolean).length
+  const sorted = sort !== 'navn'
+  const filterName = ['Filter', activeFilters > 0 && `${activeFilters} aktive`, sorted && `sortert på ${SORT_LABEL[sort].toLowerCase()}`].filter(Boolean).join(', ')
   const approvedGrouped = sort === 'navn' ? groupApproved(visibleApproved) : null
   const approvedFlat = sort === 'navn' ? null : [...visibleApproved].sort((a, b) =>
     sort === 'nylig' ? b.created_at.localeCompare(a.created_at) : metersOf(b) - metersOf(a))
@@ -304,9 +308,7 @@ export default function GarnlagerList() {
   })
 
   return (
-    <div className="max-w-6xl mx-auto px-3 sm:px-8 py-4 sm:py-6 flex flex-col gap-4 sm:gap-6">
-      <h1 className="font-serif text-2xl text-stone-800">Garnlager</h1>
-
+    <div className="max-w-6xl mx-auto px-3 sm:px-8 pt-1.5 pb-4 sm:py-6 flex flex-col gap-3 sm:gap-6">
       <nav className="flex gap-1 overflow-x-auto border-b border-stone-200" aria-label="Garnlager">
         {TABS.map(t => (
           <button key={t} onClick={() => setTab(t)} aria-current={tab === t ? 'page' : undefined}
@@ -319,20 +321,7 @@ export default function GarnlagerList() {
       </nav>
 
       {tab === 'lager' && (
-        <div className="flex flex-col gap-4 sm:gap-6">
-          {addOpen ? (
-            <AddStashForm yarns={yarns} onClose={() => setAddOpen(false)}
-              onAdded={(row, yarn, warning) => {
-                setRows(rs => [...(rs ?? []), row])
-                if (yarn) onYarnAdded(yarn)
-                setAddOpen(false)
-                setAddNotice(`La til ${yarnLabel(row.strikk_yarn)}${row.color_name || row.color_number ? ` (${[row.color_number, row.color_name].filter(Boolean).join(' · ')})` : ''}.${warning ? ` ${warning}` : ''}`)
-              }} />
-          ) : (
-            <button onClick={() => { setAddOpen(true); setAddNotice(null) }}
-              className="self-start px-3 py-2 rounded-lg border border-stone-300 bg-white text-sm text-stone-800">+ Legg til garn</button>
-          )}
-          {addNotice && <p role="status" className="text-sm text-emerald-700">{addNotice}</p>}
+        <div className="flex flex-col gap-3 sm:gap-6">
           {selected.size === 2 && (
             <div className="sticky top-2 z-10 flex items-center gap-3 bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5">
               <span className="text-sm text-amber-900">2 rader valgt — slå dem sammen til én?</span>
@@ -355,46 +344,86 @@ export default function GarnlagerList() {
             </section>
           )}
 
-          <section className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Søk på garn, produsent eller farge"
-                className="flex-1 min-w-[12rem] px-3 py-2 rounded-lg border border-stone-200 bg-white text-sm" />
-              <select value={sort} onChange={e => setSort(e.target.value as Sort)} className="px-2 py-2 rounded-lg border border-stone-200 bg-white text-sm">
-                {SORTS.map(s => <option key={s} value={s}>{SORT_LABEL[s]}</option>)}
-              </select>
+          {/* Tight on a phone, so the first yarn is on screen under the search row. */}
+          <section className="flex flex-col gap-2 sm:gap-3">
+            <div className="flex items-center gap-2">
+              <input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder="Søk på garn, produsent eller farge"
+                aria-label="Søk i garnlageret"
+                className="flex-1 min-w-0 px-3 py-1.5 sm:py-2 rounded-lg border border-stone-200 bg-white text-base sm:text-sm" />
+              <button type="button" onClick={() => setFiltersOpen(o => !o)} aria-expanded={filtersOpen} aria-controls="garnlager-filtre"
+                aria-label={filterName}
+                className={`shrink-0 h-[38px] sm:h-10 px-3 rounded-lg border text-sm flex items-center gap-1.5 ${
+                  activeFilters > 0 || sorted ? 'border-stone-800 bg-stone-800 text-white' : 'border-stone-200 bg-white text-stone-700'
+                }`}>
+                Filter
+                {activeFilters > 0 && <span aria-hidden className="min-w-5 h-5 px-1 rounded-full bg-white text-stone-800 text-xs font-medium flex items-center justify-center">{activeFilters}</span>}
+                {sorted && <span aria-hidden className="text-xs opacity-80">sortert</span>}
+              </button>
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              {LAGER_STATUSES.map(s => (
-                <button key={s} onClick={() => setStatusFilter(f => { const n = new Set(f); if (n.has(s)) n.delete(s); else n.add(s); return n })}
-                  className={`px-2.5 py-1 rounded-full border text-xs ${statusFilter.has(s) ? 'bg-stone-800 text-white border-stone-800' : 'bg-white text-stone-600 border-stone-200'}`}>
-                  {LAGER_STATUS_LABEL[s]}
-                </button>
-              ))}
-            </div>
-            {/* Fibre, gauge, leftovers and favourites: used now and then, so behind a tap. */}
-            <details className="text-sm">
-              <summary className="cursor-pointer text-xs text-stone-500 select-none">
-                Flere filtre{activeMore > 0 ? ` (${activeMore} på)` : ''}
-              </summary>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-              <select value={fiberFilter} onChange={e => setFiberFilter(e.target.value)} className="px-2 py-1.5 rounded-lg border border-stone-200 bg-white text-xs">
-                <option value="">Alle fiber</option>
-                {fiberOptions.map(f => <option key={f} value={f}>{f}</option>)}
-              </select>
-              <input value={gaugeMin} onChange={e => setGaugeMin(e.target.value)} placeholder="Fasthet fra" inputMode="decimal"
-                className="w-24 px-2 py-1.5 rounded-lg border border-stone-200 bg-white text-xs" />
-              <input value={gaugeMax} onChange={e => setGaugeMax(e.target.value)} placeholder="til" inputMode="decimal"
-                className="w-20 px-2 py-1.5 rounded-lg border border-stone-200 bg-white text-xs" />
-              <label className="flex items-center gap-1.5 text-xs text-stone-600">
-                <input type="checkbox" checked={onlyLeftover} onChange={e => setOnlyLeftover(e.target.checked)} /> Bare rester
-              </label>
-              <label className="flex items-center gap-1.5 text-xs text-stone-600">
-                <input type="checkbox" checked={onlyFavorite} onChange={e => setOnlyFavorite(e.target.checked)} /> Bare favoritter
-              </label>
+            {/* Everything that narrows or orders the list, behind the one button. Same state as before. */}
+            {filtersOpen && (
+              <div id="garnlager-filtre" className="rounded-xl border border-stone-200 bg-white p-3 flex flex-col gap-3 text-sm">
+                <label className="flex items-center gap-2 text-stone-600">
+                  <span className="w-16 shrink-0 text-xs">Sortering</span>
+                  <select value={sort} onChange={e => setSort(e.target.value as Sort)} aria-label="Sortering" className="flex-1 px-2 py-1.5 rounded-lg border border-stone-200 bg-white text-base sm:text-sm">
+                    {SORTS.map(s => <option key={s} value={s}>{SORT_LABEL[s]}</option>)}
+                  </select>
+                </label>
+                <div role="group" aria-label="Status" className="flex items-center gap-2">
+                  <span aria-hidden className="w-16 shrink-0 text-xs text-stone-600">Status</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {LAGER_STATUSES.map(s => (
+                      <button key={s} type="button" aria-pressed={statusFilter.has(s)}
+                        onClick={() => setStatusFilter(f => { const n = new Set(f); if (n.has(s)) n.delete(s); else n.add(s); return n })}
+                        className={`px-2.5 py-1 rounded-full border text-xs ${statusFilter.has(s) ? 'bg-stone-800 text-white border-stone-800' : 'bg-white text-stone-600 border-stone-200'}`}>
+                        {LAGER_STATUS_LABEL[s]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 text-stone-600">
+                  <span className="w-16 shrink-0 text-xs">Fiber</span>
+                  <select value={fiberFilter} onChange={e => setFiberFilter(e.target.value)} aria-label="Fiber" className="flex-1 px-2 py-1.5 rounded-lg border border-stone-200 bg-white text-base sm:text-sm">
+                    <option value="">Alle fiber</option>
+                    {fiberOptions.map(f => <option key={f} value={f}>{f}</option>)}
+                  </select>
+                </label>
+                <div role="group" aria-label="Strikkefasthet, masker per 10 cm" className="flex items-center gap-2 text-stone-600">
+                  <span aria-hidden className="w-16 shrink-0 text-xs">Fasthet</span>
+                  <input value={gaugeMin} onChange={e => setGaugeMin(e.target.value)} placeholder="fra" inputMode="decimal" aria-label="Fasthet fra"
+                    className="w-20 px-2 py-1.5 rounded-lg border border-stone-200 bg-white text-base sm:text-sm" />
+                  <span aria-hidden className="text-xs">–</span>
+                  <input value={gaugeMax} onChange={e => setGaugeMax(e.target.value)} placeholder="til" inputMode="decimal" aria-label="Fasthet til"
+                    className="w-20 px-2 py-1.5 rounded-lg border border-stone-200 bg-white text-base sm:text-sm" />
+                </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-2">
+                  <label className="flex items-center gap-1.5 text-xs text-stone-600">
+                    <input type="checkbox" checked={onlyLeftover} onChange={e => setOnlyLeftover(e.target.checked)} aria-label="Bare rester" /> Bare rester
+                  </label>
+                  <label className="flex items-center gap-1.5 text-xs text-stone-600">
+                    <input type="checkbox" checked={onlyFavorite} onChange={e => setOnlyFavorite(e.target.checked)} aria-label="Bare favoritter" /> Bare favoritter
+                  </label>
+                </div>
               </div>
-            </details>
+            )}
 
-            <h2 className="font-serif text-lg text-stone-700 mt-1">Godkjent garn ({visibleApproved.length} av {approved.length})</h2>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-serif text-base sm:text-lg text-stone-700">Godkjent garn ({visibleApproved.length} av {approved.length})</h2>
+              {!addOpen && (
+                <button onClick={() => { setAddOpen(true); setAddNotice(null) }}
+                  className="shrink-0 px-3 py-1 sm:py-2 rounded-lg border border-stone-300 bg-white text-sm text-stone-800">+ Legg til garn</button>
+              )}
+            </div>
+            {addOpen && (
+              <AddStashForm yarns={yarns} onClose={() => setAddOpen(false)}
+                onAdded={(row, yarn, warning) => {
+                  setRows(rs => [...(rs ?? []), row])
+                  if (yarn) onYarnAdded(yarn)
+                  setAddOpen(false)
+                  setAddNotice(`La til ${yarnLabel(row.strikk_yarn)}${row.color_name || row.color_number ? ` (${[row.color_number, row.color_name].filter(Boolean).join(' · ')})` : ''}.${warning ? ` ${warning}` : ''}`)
+                }} />
+            )}
+            {addNotice && <p role="status" className="text-sm text-emerald-700">{addNotice}</p>}
             {visibleApproved.length === 0 && <p className="text-sm text-stone-400">Ingen garn matcher.</p>}
 
             {approvedGrouped && approvedGrouped.map(([brand, byName]) => (
@@ -405,7 +434,7 @@ export default function GarnlagerList() {
                   const y = colorRows[0].yarn_id ? yarnById.get(colorRows[0].yarn_id) : undefined
                   const oneYarn = !!y && colorRows.every(r => r.yarn_id === y.id)
                   return (
-                    <div key={name} className="rounded-xl border border-stone-200 bg-white px-3 sm:px-4 py-2.5 sm:py-3">
+                    <div key={name} className="rounded-xl border border-stone-200 bg-white px-3 sm:px-4 pt-2 pb-2.5 sm:py-3">
                       <div className="flex items-center gap-2">
                         <div className="flex-1 min-w-0 text-base text-stone-800 truncate">{name}</div>
                         {oneYarn && (
