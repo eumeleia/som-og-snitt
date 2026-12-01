@@ -5,7 +5,8 @@ import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { loadPins, OPEN_SY_PROJECT_EVENT, PIN_EVENT, type MenuPin } from '@/lib/menu-pin'
 import { NavIcon, type IconName } from './DashboardIcons'
-import { STRIKK_NAV } from '@/app/strikk/sections'
+import { STRIKK_NAV, STRIKK_TOOLS } from '@/app/strikk/sections'
+import { OverviewMenuRow } from '@/app/strikk/_components/OverviewButton'
 import type { Mode } from '@/lib/mode'
 import { ModeToggle } from './ModeNav'
 
@@ -35,6 +36,10 @@ const HOME: NavSection = { label: 'Hjem', icon: 'home', href: '/dashboard' }
 const STRIKK_ICONS: Record<string, IconName> = {
   '/strikk/oppskrifter': 'book', '/strikk/prosjekter': 'folder', '/strikk/garnlager': 'yarn',
 }
+
+// Behind «Verktøy» in the tab row on a wider screen; here on a phone, where that row is hidden.
+const TOOL_ICONS: Record<string, IconName> = { '/strikk/gjennomgang': 'check', '/strikk/okefelle': 'plusminus' }
+const STRIKK_TOOL_SECTIONS: NavSection[] = STRIKK_TOOLS.map(t => ({ label: t.label, href: t.href, icon: TOOL_ICONS[t.href] ?? 'gear' }))
 
 const TECHNIQUES: NavSection = { label: 'Teknikker', icon: 'scissors', href: '/dashboard/techniques' }
 
@@ -227,6 +232,11 @@ export function SidebarContent({ onNavigate, onClose }: {
             {g.sections.map(s => row(s, search))}
           </div>
         ))}
+        <div data-nav-group="strikk-verktoy" data-mode-only="strikk" className="pt-2 space-y-0.5 md:hidden">
+          <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wide text-stone-400">Verktøy</p>
+          {STRIKK_TOOL_SECTIONS.map(s => row(s, search))}
+          <OverviewMenuRow />
+        </div>
       </>
     )
   }

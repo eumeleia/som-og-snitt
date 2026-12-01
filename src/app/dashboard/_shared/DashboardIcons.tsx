@@ -7,6 +7,7 @@ export type IconName =
   | 'home' | 'book' | 'folder' | 'thread' | 'leaf' | 'hoop' | 'photo'
   | 'scissors' | 'box' | 'fabric' | 'button' | 'sewingfoot' | 'gear'
   | 'menu' | 'close' | 'chevronDown' | 'chevronRight' | 'yarn' | 'check' | 'plusminus'
+  | 'play' | 'refresh'
 
 const PATHS: Record<IconName, string> = {
   // Nøste med to pinner, egen enkel form som tråd/knapp-ikonene.
@@ -24,6 +25,10 @@ const PATHS: Record<IconName, string> = {
   close: 'M6 18L18 6M6 6l12 12',
   chevronDown: 'M19 9l-7 7-7-7',
   chevronRight: 'M9 5l7 7-7 7',
+  // «Fortsett» in the bottom bar.
+  play: 'M7.5 5.25v13.5L18.75 12z',
+  // «Oppdater oversikten i Drive».
+  refresh: 'M16.5 9.75h4.5v-4.5M7.5 14.25H3v4.5M20.25 9.75A8.25 8.25 0 005.4 6.4M3.75 14.25a8.25 8.25 0 0014.85 3.35',
   photo: 'M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909M3 3h18a1.5 1.5 0 011.5 1.5v15a1.5 1.5 0 01-1.5 1.5H3a1.5 1.5 0 01-1.5-1.5v-15A1.5 1.5 0 013 3zm12 6.75a1.125 1.125 0 100-2.25 1.125 1.125 0 000 2.25z',
   // Trådnøste med nål — Broderi (parent).
   thread: 'M12 3a5 5 0 100 10 5 5 0 000-10zm0 10v8m0 0l-2-2m2 2l2-2M9.5 6.5a3 3 0 015 0',

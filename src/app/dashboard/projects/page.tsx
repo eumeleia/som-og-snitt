@@ -3336,6 +3336,21 @@ function ProjectsPageInner() {
     pushVisning({ v: 'item', id: p.id })
   }, [projects, pushVisning, openRequest])
 
+  // «Fortsett» in the bottom bar: the recipe PDF of a project, in the same viewer as the
+  // card's «Oppskrift ↗», so closing it returns to the list.
+  useEffect(() => {
+    const pdfId = typeof window !== 'undefined' ? sessionStorage.getItem('openProjectPdfId') : null
+    if (!pdfId) return
+    const p = projects.find(x => x.id === pdfId)
+    if (!p) return
+    sessionStorage.removeItem('openProjectPdfId')
+    // The PDF may have been removed since the bottom bar looked: then the project itself.
+    if ((p.data.pdfs ?? []).some(x => (x.type ?? 'Annet') === 'Oppskrift')) void handleOpenRecipePdf(p)
+    else openEdit(p)
+    // handleOpenRecipePdf is redeclared each render; only a new request or list should run this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projects, openRequest])
+
   async function deleteProject(id: string) {
     await supabase.from('projects').delete().eq('id', id)
     await load()
@@ -3413,6 +3428,9 @@ function ProjectsPageInner() {
     const pdf = (p.data.pdfs ?? []).find(x => (x.type ?? 'Annet') === 'Oppskrift')
     if (!pdf) return
     if (listPdfFetchingRef.current) return
+    // Reading the recipe counts as opening the project, for «sist åpnet» and «Fortsett».
+    void supabase.from('projects').update({ last_opened_at: new Date().toISOString() }).eq('id', p.id)
+      .then(({ error }) => { if (error) console.error('[projects] last_opened_at', error) })
     if (pdf.storage !== 'drive' || !pdf.driveFileId) {
       openListPdfViewer(p, pdf)
       return

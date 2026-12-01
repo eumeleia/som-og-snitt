@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import Image from 'next/image'
 import { useEffect, useRef, useState } from 'react'
+import { usePathname } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { NavIcon } from './_shared/DashboardIcons'
 import { SidebarContent } from './_shared/DashboardNav'
@@ -20,8 +21,20 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   // lg:hidden på selve elementet), desktopOpen bare den faste kolonnen (skjult
   // under lg). Hamburgerknappen i toppfeltet setter alltid begge til true —
   // riktig variant vises uansett fordi CSS-en over skjuler den andre.
-  const [mobileOpen, setMobileOpen]   = useState(false)
+  // The page the phone menu was opened on: it counts as open only there, so going to
+  // another page (a link, the back gesture) never leaves the overlay behind.
+  const pathname = usePathname()
+  const [mobileOpenAt, setMobileOpenAt] = useState<string | null>(null)
+  const mobileOpen = mobileOpenAt === pathname
+  const setMobileOpen = (open: boolean) => setMobileOpenAt(open ? pathname : null)
   const [desktopOpen, setDesktopOpen] = useState(true)
+
+  useEffect(() => {
+    if (!mobileOpen) return
+    function onEscape(e: KeyboardEvent) { if (e.key === 'Escape') setMobileOpenAt(null) }
+    document.addEventListener('keydown', onEscape)
+    return () => document.removeEventListener('keydown', onEscape)
+  }, [mobileOpen])
 
   useEffect(() => {
     supabase.auth.getUser().then(({ data }) => {
@@ -81,7 +94,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       {/* Mobile overlay */}
       {mobileOpen && (
         <>
-          <div className="fixed inset-0 bg-black/30 z-40 lg:hidden" onClick={() => setMobileOpen(false)} />
+          {/* cursor-pointer: without it Safari on iPhone does not send the tap as a click. */}
+          <div data-sidebar-backdrop aria-hidden className="fixed inset-0 bg-black/30 z-40 lg:hidden cursor-pointer" onClick={() => setMobileOpen(false)} />
           <aside className="fixed inset-y-0 left-0 w-72 max-w-[85vw] z-50 bg-[#FAF7F4] border-r border-stone-200 lg:hidden">
             <SidebarContent onNavigate={closeMenus} onClose={() => setMobileOpen(false)} />
           </aside>
@@ -108,8 +122,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   <NavIcon name="menu" className="w-6 h-6" />
                 </button>
               )}
-              <Link href="/dashboard" className="hidden lg:block ml-1">
-                <Image src="/logo.png" alt="Søm & Snitt" width={0} height={0} sizes="100vw"
+              <Link href="/dashboard" aria-label="Hjem" className="hidden lg:block ml-1">
+                <Image src="/logo.png" alt="" width={0} height={0} sizes="100vw"
                   className="h-10 w-auto" priority />
               </Link>
             </div>
@@ -159,8 +173,8 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           </div>
 
           {/* Mobil: logo sentrert uavhengig av hamburger/kontomeny-bredden på sidene */}
-          <Link href="/dashboard" className="lg:hidden absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
-            <Image src="/logo.png" alt="Søm & Snitt" width={0} height={0} sizes="100vw"
+          <Link href="/dashboard" aria-label="Hjem" className="lg:hidden absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
+            <Image src="/logo.png" alt="" width={0} height={0} sizes="100vw"
               className="h-10 w-auto" priority />
           </Link>
         </header>

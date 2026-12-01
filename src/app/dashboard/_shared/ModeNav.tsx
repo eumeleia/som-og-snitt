@@ -2,8 +2,12 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import Link from 'next/link'
-import { usePathname } from 'next/navigation'
+import { usePathname, useRouter } from 'next/navigation'
+import { supabase } from '@/lib/supabase'
+import { OPEN_SY_PROJECT_EVENT } from '@/lib/menu-pin'
 import { MODES, currentMode, pathMode, setMode, useMode, type Mode } from '@/lib/mode'
+import { sortByLastOpened } from '@/app/strikk/_lib/projects'
+import { hasIndexedDb, idbStore } from '@/app/strikk/_lib/offline'
 import { STRIKK_NAV, STRIKK_TOOLS } from '@/app/strikk/sections'
 import OverviewButton from '@/app/strikk/_components/OverviewButton'
 import { NavIcon, type IconName } from './DashboardIcons'
@@ -30,13 +34,12 @@ export const MODE_TABS: Record<Mode, { nav: { label: string; href: string }[]; t
   },
 }
 
+// The first place in the bottom bar is «Fortsett» (ContinueSlot); Hjem is the logo.
 export const BOTTOM_BAR: Record<Mode, Item[]> = {
   strikk: [
-    { label: 'Hjem', href: '/dashboard', icon: 'home' },
     ...STRIKK_NAV.map(s => ({ ...s, icon: STRIKK_ICONS[s.href] ?? 'yarn' })),
   ],
   sy: [
-    { label: 'Hjem', href: '/dashboard', icon: 'home' },
     { label: 'Oppskrifter', href: '/dashboard/recipes', icon: 'book' },
     { label: 'Prosjekter', href: '/dashboard/projects', icon: 'folder' },
     { label: 'Lager', href: '/dashboard/inventory', icon: 'box' },
@@ -126,7 +129,8 @@ export function ModeTabs() {
         const { nav, tools } = MODE_TABS[m]
         if (![...nav, ...tools].some(t => matches(t.href, pathname))) return null
         return (
-          <div key={m} data-mode-only={m} className="flex flex-wrap items-center gap-x-1 sm:gap-x-2 border-b border-stone-200 px-2 sm:px-8">
+          // Below 768 px the bottom bar is the navigation, so the tab row is hidden there.
+          <div key={m} data-mode-only={m} className="hidden md:flex flex-wrap items-center gap-x-1 sm:gap-x-2 border-b border-stone-200 px-2 sm:px-8">
             <nav className="relative flex flex-1 min-w-0 sm:gap-1" aria-label={MODE_LABEL[m]}>
               {nav.map(s => {
                 const active = matches(s.href, pathname)
@@ -149,6 +153,99 @@ export function ModeTabs() {
   )
 }
 
+// The project last opened in a mode, for «Fortsett». pdf: a sewing project with a recipe
+// PDF, opened in its PDF viewer.
+type ContinueTarget = { id: string; pdf: boolean } | null
+const CONTINUE_KEY = 'continue-target'
+
+async function findContinueTarget(mode: Mode): Promise<ContinueTarget> {
+  if (mode === 'strikk') {
+    const { data, error } = await supabase.from('strikk_project')
+      .select('id, created_at, updated_at, last_opened_at').eq('status', 'in_progress')
+    if (!error) {
+      const first = sortByLastOpened(data ?? [], p => p.updated_at)[0]
+      return first ? { id: first.id, pdf: true } : null
+    }
+    // Without a network: the projects in progress stored on this device.
+    if (!hasIndexedDb()) throw error
+    const bundles = await idbStore.listBundles()
+    const first = sortByLastOpened(bundles.map(b => b.project), p => p.updated_at)[0]
+    return first ? { id: first.id, pdf: true } : null
+  }
+  const { data, error } = await supabase.from('projects')
+    .select('id, created_at, last_opened_at, pdfs:data->pdfs').eq('data->>status', 'Aktiv')
+  if (error) throw error
+  const rows = (data ?? []) as { id: string; created_at: string; last_opened_at: string | null; pdfs: { type?: string }[] | null }[]
+  const first = sortByLastOpened(rows)[0]
+  return first ? { id: first.id, pdf: (first.pdfs ?? []).some(p => (p.type ?? 'Annet') === 'Oppskrift') } : null
+}
+
+function readCached(mode: Mode): ContinueTarget | undefined {
+  try {
+    const raw = localStorage.getItem(`${CONTINUE_KEY}:${mode}`)
+    return raw === null ? undefined : JSON.parse(raw)
+  } catch { return undefined }
+}
+
+// Asked again on every page change, so a project opened in between is the one shown.
+// The last answer is kept on the device, so the button does not flash Hjem first.
+function useContinueTarget(mode: Mode, pathname: string): ContinueTarget {
+  const [target, setTarget] = useState<ContinueTarget>(null)
+  useEffect(() => {
+    let alive = true
+    const cached = readCached(mode)
+    if (cached !== undefined) queueMicrotask(() => { if (alive) setTarget(cached) })
+    findContinueTarget(mode)
+      .then(t => {
+        if (!alive) return
+        setTarget(t)
+        try { localStorage.setItem(`${CONTINUE_KEY}:${mode}`, JSON.stringify(t)) } catch { /* convenience only */ }
+      })
+      .catch(err => console.error('[bottombar] fortsett', err))
+    return () => { alive = false }
+  }, [mode, pathname])
+  return target
+}
+
+const itemCls = (active: boolean) => `h-full flex flex-col items-center justify-center gap-0.5 text-[11px] transition-colors ${
+  active ? 'text-[#8B6340] font-medium' : 'text-stone-500'
+}`
+
+// «Fortsett»: one tap into the last opened project's recipe. With no project, Hjem.
+function ContinueSlot({ mode, pathname }: { mode: Mode; pathname: string }) {
+  const router = useRouter()
+  const target = useContinueTarget(mode, pathname)
+  if (!target) {
+    return (
+      <Link href="/dashboard" aria-current={pathname === '/dashboard' ? 'page' : undefined} className={itemCls(pathname === '/dashboard')}>
+        <NavIcon name="home" className="w-5 h-5" />
+        Hjem
+      </Link>
+    )
+  }
+  if (mode === 'strikk') {
+    return (
+      <Link href={`/strikk/prosjekt/${target.id}?view=pdf`} className={itemCls(false)}>
+        <NavIcon name="play" className="w-5 h-5" />
+        Fortsett
+      </Link>
+    )
+  }
+  // A sewing project opens inside the projects page, which reads these keys. A button, not
+  // a link: it opens the recipe there, not the list that «Prosjekter» leads to.
+  return (
+    <button type="button" className={`w-full ${itemCls(false)}`}
+      onClick={() => {
+        sessionStorage.setItem(target.pdf ? 'openProjectPdfId' : 'openProjectId', target.id)
+        if (pathname === '/dashboard/projects') window.dispatchEvent(new Event(OPEN_SY_PROJECT_EVENT))
+        else router.push('/dashboard/projects')
+      }}>
+      <NavIcon name="play" className="w-5 h-5" />
+      Fortsett
+    </button>
+  )
+}
+
 // Phone only (hidden from 768 px). Its height plus the safe area is --bottombar-space,
 // which the layout adds as bottom padding.
 export function MobileBottomBar() {
@@ -159,14 +256,12 @@ export function MobileBottomBar() {
         <nav key={m} data-mode-only={m} data-bottombar aria-label={`${MODE_LABEL[m]}: hovedmeny`}
           className="md:hidden fixed inset-x-0 bottom-0 z-30 bg-[#FAF7F4]/95 backdrop-blur border-t border-stone-200 pb-[env(safe-area-inset-bottom)]">
           <ul className="flex h-14">
+            <li className="flex-1"><ContinueSlot mode={m} pathname={pathname} /></li>
             {BOTTOM_BAR[m].map(item => {
               const active = matches(item.href, pathname)
               return (
                 <li key={item.href} className="flex-1">
-                  <Link href={item.href} aria-current={active ? 'page' : undefined}
-                    className={`h-full flex flex-col items-center justify-center gap-0.5 text-[11px] transition-colors ${
-                      active ? 'text-[#8B6340] font-medium' : 'text-stone-500'
-                    }`}>
+                  <Link href={item.href} aria-current={active ? 'page' : undefined} className={itemCls(active)}>
                     <NavIcon name={item.icon} className="w-5 h-5" />
                     {item.label}
                   </Link>
