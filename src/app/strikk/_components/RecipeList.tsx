@@ -41,6 +41,11 @@ const CONNECT_MESSAGES: Record<string, { text: string; ok: boolean }> = {
   error: { text: 'Tilkoblingen til Disk feilet. Prøv igjen.', ok: false },
 }
 
+// Rows put in the page at a time. All recipes are still loaded, filtered and counted; only
+// the rendering is paged, so a phone does not lay out 200 rows (and ask for 200 pictures,
+// which the storage answers with 429) before the list can scroll.
+const PAGE = 40
+
 async function createRow(driveFileId: string, fileName: string): Promise<KnitRecipe> {
   const res = await fetch('/api/strikk/oppskrifter', {
     method: 'POST',
@@ -231,6 +236,25 @@ export default function RecipeList() {
     return view.items.filter(it => { const r = byId.get(it.recipe.id); return !!r && inFolder(folder, r, members) })
   }, [view, folder, folderData, folderRecipes])
 
+  // Back to the first page whenever the filter or folder changes. Set while rendering, so
+  // the new list never shows with the old count.
+  const pageKey = JSON.stringify([filter, folder])
+  const [paging, setPaging] = useState({ key: pageKey, count: PAGE })
+  if (paging.key !== pageKey) setPaging({ key: pageKey, count: PAGE })
+  const pageCount = paging.key === pageKey ? paging.count : PAGE
+  const total = shownItems?.length ?? 0
+  const pageItems = useMemo(() => shownItems?.slice(0, pageCount) ?? null, [shownItems, pageCount])
+  const sentinel = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = sentinel.current
+    if (!el || pageCount >= total) return
+    const io = new IntersectionObserver(entries => {
+      if (entries.some(e => e.isIntersecting)) setPaging(p => ({ ...p, count: p.count + PAGE }))
+    }, { rootMargin: '600px 0px' })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [pageCount, total])
+
   const failed = results?.filter(r => r.status === 'failed') ?? []
   const count = (s: UploadResult<KnitRecipe>['status']) => results?.filter(r => r.status === s).length ?? 0
 
@@ -355,9 +379,9 @@ export default function RecipeList() {
       {folder !== 'wish' && list.kind === 'ready' && list.recipes.length > 0 && shownItems && shownItems.length === 0 && (
         <p className="text-sm text-stone-500">{folder === 'all' ? 'Ingen oppskrifter passer filtrene.' : 'Ingen oppskrifter i denne mappa.'}</p>
       )}
-      {folder !== 'wish' && list.kind === 'ready' && shownItems && shownItems.length > 0 && (
+      {folder !== 'wish' && list.kind === 'ready' && pageItems && pageItems.length > 0 && (
         <ul className="flex flex-col divide-y divide-stone-200 rounded-2xl border border-stone-200 bg-white overflow-hidden">
-          {shownItems.map(({ recipe: r, result }) => {
+          {pageItems.map(({ recipe: r, result }) => {
             const elsewhere = visibleIds !== null && !visibleIds.has(r.drive_file_id)
             return (
               <li key={r.id} className="flex items-center">
@@ -409,6 +433,7 @@ export default function RecipeList() {
           })}
         </ul>
       )}
+      {folder !== 'wish' && pageCount < total && <div ref={sentinel} aria-hidden className="h-px" />}
 
       {newRecipes && (
         <NewRecipesSheet recipes={newRecipes} onDone={saved => {
@@ -445,16 +470,16 @@ export default function RecipeList() {
   )
 }
 
-// The first page, small. A recipe without a picture yet gets one the first time it is opened.
+// The first page, small. Nothing at all without a picture, or when it fails to load, so the
+// title gets the width instead of an empty grey box.
 function Thumbnail({ recipe }: { recipe: KnitRecipe }) {
   const url = thumbnailUrl(recipe)
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
+  if (!url || failedUrl === url) return null
   return (
-    <div className="w-12 h-16 shrink-0 rounded-md border border-stone-200 bg-stone-100 overflow-hidden">
-      {url && (
-        // eslint-disable-next-line @next/next/no-img-element -- a small public file; next/image would only add a resize step
-        <img src={url} alt="" loading="lazy" decoding="async" width={48} height={64} className="w-full h-full object-cover object-top" />
-      )}
-    </div>
+    // eslint-disable-next-line @next/next/no-img-element -- a small public file; next/image would only add a resize step
+    <img src={url} alt="" loading="lazy" decoding="async" width={48} height={64} onError={() => setFailedUrl(url)}
+      className="w-12 h-16 shrink-0 rounded-md border border-stone-200 object-cover object-top" />
   )
 }
 
