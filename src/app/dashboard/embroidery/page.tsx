@@ -573,15 +573,30 @@ function StarRating({
   size?: 'sm' | 'md'
 }) {
   const sz = size === 'sm' ? 'w-3.5 h-3.5' : 'w-5 h-5'
+  // Only showing the rating: a picture with a name, not five buttons that do nothing.
+  if (!onRate) {
+    const r = rating ?? 0
+    return (
+      <div role="img" aria-label={r ? `${r} av 5 stjerner` : 'Ingen stjerner'} className="flex items-center gap-0.5">
+        {[1, 2, 3, 4, 5].map(n => (
+          <svg key={n} className={sz} viewBox="0 0 18 18" aria-hidden fill={n <= r ? '#C9A57A' : 'none'}
+            stroke={n <= r ? '#C9A57A' : '#d6cfc8'} strokeWidth={1}>
+            <path d={STAR_PATH} />
+          </svg>
+        ))}
+      </div>
+    )
+  }
   return (
-    <div className="flex items-center gap-0.5">
+    <div role="group" aria-label="Stjerner" className="flex items-center gap-0.5">
       {[1, 2, 3, 4, 5].map(n => (
         <button
           key={n}
           type="button"
-          onClick={() => onRate?.(n)}
-          className={`${onRate ? 'cursor-pointer' : 'cursor-default'} focus:outline-none`}
-          tabIndex={onRate ? 0 : -1}
+          onClick={() => onRate(n)}
+          aria-label={`${n} av 5 stjerner`}
+          aria-pressed={n <= (rating ?? 0)}
+          className="cursor-pointer focus:outline-none"
         >
           <svg className={sz} viewBox="0 0 18 18" fill={n <= (rating ?? 0) ? '#C9A57A' : 'none'}
             stroke={n <= (rating ?? 0) ? '#C9A57A' : '#d6cfc8'} strokeWidth={1}>
@@ -1617,6 +1632,7 @@ export function EmbroideryCard({
         {!selectionMode && onDelete && (
           <button
             onClick={e => { e.stopPropagation(); onDelete() }}
+            aria-label={`Slett ${d.navn ? displayMotifName(d.navn) : 'motivet'}`}
             className="flex-shrink-0 p-1.5 rounded-lg hover:bg-red-50 text-stone-300 hover:text-red-400 transition-colors"
           >
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -2139,6 +2155,7 @@ function EmbroideryDetail({ item, onBack, onSaved, onDelete }: {
             if (timerRef.current) { clearTimeout(timerRef.current); flush() }
             onBack()
           }}
+          aria-label="Tilbake"
           className="p-2 rounded-xl hover:bg-stone-100 text-stone-500 transition-colors"
         >
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -2151,6 +2168,7 @@ function EmbroideryDetail({ item, onBack, onSaved, onDelete }: {
         <SaveIndicator status={saveStatus} />
         <button
           onClick={onDelete}
+          aria-label="Slett"
           className="p-2 rounded-xl text-stone-300 hover:text-red-400 hover:bg-red-50 transition-colors"
         >
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -2549,6 +2567,7 @@ function BundleDetail({ bundle, motifs, onBack, onSaved, onDelete, onMotifClick,
             if (timerRef.current) { clearTimeout(timerRef.current); flush() }
             onBack()
           }}
+          aria-label="Tilbake"
           className="p-2 rounded-xl hover:bg-stone-100 text-stone-500 transition-colors"
         >
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -2562,6 +2581,7 @@ function BundleDetail({ bundle, motifs, onBack, onSaved, onDelete, onMotifClick,
         <SaveIndicator status={saveStatus} />
         <button
           onClick={onDelete}
+          aria-label="Slett"
           className="p-2 rounded-xl text-stone-300 hover:text-red-400 hover:bg-red-50 transition-colors"
         >
           <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">

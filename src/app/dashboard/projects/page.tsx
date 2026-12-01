@@ -789,14 +789,14 @@ function NewProjectModal({ onCreated, onClose }: {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className={labelCls}>Status</label>
-                  <select className={inputCls} value={blankStatus}
+                  <select className={inputCls} value={blankStatus} aria-label="Status"
                     onChange={e => setBlankStatus(e.target.value as Status)}>
                     {STATUSES.map(s => <option key={s}>{s}</option>)}
                   </select>
                 </div>
                 <div>
                   <label className={labelCls}>Kategori</label>
-                  <select className={inputCls} value={blankCategory}
+                  <select className={inputCls} value={blankCategory} aria-label="Kategori"
                     onChange={e => setBlankCategory(e.target.value as Category)}>
                     {CATEGORIES.map(c => <option key={c}>{c}</option>)}
                   </select>
@@ -2225,7 +2225,7 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
       {/* Sticky sub-header */}
       <header className="border-b border-stone-200 bg-white/80 backdrop-blur-sm sticky z-10" style={{ top: '88px' }}>
         <div className="max-w-2xl mx-auto px-4 sm:px-6 py-3 flex items-center gap-3">
-          <button onClick={handleBack}
+          <button onClick={handleBack} aria-label="Tilbake"
             className="p-2 -ml-1 rounded-xl hover:bg-stone-100 transition-colors text-stone-500 flex-shrink-0">
             <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
@@ -2279,13 +2279,13 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
               <div className="relative group rounded-2xl overflow-hidden bg-stone-100" style={{ height: '300px' }}>
                 <img src={cover.url} alt="" className="w-full h-full object-cover"
                   style={{ objectPosition: `${form.focalX ?? 50}% ${form.focalY ?? 50}%` }} />
-                <button onClick={() => removeImage(cover.id)}
+                <button onClick={() => removeImage(cover.id)} aria-label="Fjern forsidebildet"
                   className="absolute top-3 right-3 p-2 bg-white/90 rounded-full shadow opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-50">
                   <svg className="w-4 h-4 text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                   </svg>
                 </button>
-                <button onClick={() => setShowImgModal(true)}
+                <button onClick={() => setShowImgModal(true)} aria-label="Legg til bilde"
                   className="absolute bottom-3 right-3 p-2 bg-white/90 rounded-full shadow opacity-0 group-hover:opacity-100 transition-opacity hover:bg-stone-50">
                   <svg className="w-4 h-4 text-stone-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -2330,7 +2330,7 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
               {form.images.slice(1).map(img => (
                 <div key={img.id} className="relative group aspect-square rounded-xl overflow-hidden bg-stone-100">
                   <img src={img.url} alt="" className="w-full h-full object-cover" />
-                  <button onClick={() => removeImage(img.id)}
+                  <button onClick={() => removeImage(img.id)} aria-label="Fjern bildet"
                     className="absolute top-1.5 right-1.5 p-1.5 bg-white/90 rounded-full shadow opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-50">
                     <svg className="w-3 h-3 text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -2338,7 +2338,7 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
                   </button>
                 </div>
               ))}
-              <button onClick={() => setShowImgModal(true)}
+              <button onClick={() => setShowImgModal(true)} aria-label="Legg til bilde"
                 className="aspect-square rounded-xl border-2 border-dashed border-stone-200 hover:border-stone-300 hover:bg-stone-50 transition-colors flex items-center justify-center text-stone-300 hover:text-stone-400">
                 <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 4v16m8-8H4" />
@@ -2439,14 +2439,14 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
             <div className="grid grid-cols-2 gap-4">
               <div>
                 <label className={labelCls}>Status</label>
-                <select className={inputCls} value={form.status}
+                <select className={inputCls} value={form.status} aria-label="Status"
                   onChange={e => upd({ status: e.target.value as Status })}>
                   {STATUSES.map(s => <option key={s}>{s}</option>)}
                 </select>
               </div>
               <div>
                 <label className={labelCls}>Kategori</label>
-                <select className={inputCls} value={form.category}
+                <select className={inputCls} value={form.category} aria-label="Kategori"
                   onChange={e => upd({ category: e.target.value as Category })}>
                   {CATEGORIES.map(c => <option key={c}>{c}</option>)}
                 </select>
@@ -2455,7 +2455,7 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
             <div>
               <label className={labelCls}>Dato</label>
               <div className="flex gap-2">
-                <input type="date" className={`${inputCls} flex-1`} value={form.date}
+                <input type="date" aria-label="Dato" className={`${inputCls} flex-1`} value={form.date}
                   onChange={e => upd({ date: e.target.value })} />
                 <button onClick={() => upd({ date: toDay() })}
                   className="px-4 py-2 text-sm border border-stone-200 rounded-lg bg-white hover:bg-stone-50 text-stone-600 transition-colors">
@@ -2467,7 +2467,7 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
               <div>
                 <label className={labelCls}>Fullføringsdato</label>
                 <div className="flex gap-2">
-                  <input type="date" className={`${inputCls} flex-1`} value={form.completedDate ?? ''}
+                  <input type="date" aria-label="Fullføringsdato" className={`${inputCls} flex-1`} value={form.completedDate ?? ''}
                     onChange={e => upd({ completedDate: e.target.value })} />
                   <button onClick={() => upd({ completedDate: toDay() })}
                     className="px-4 py-2 text-sm border border-stone-200 rounded-lg bg-white hover:bg-stone-50 text-stone-600 transition-colors">
@@ -2481,6 +2481,7 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
               {linkedSizes.length > 0 && !sizeManual ? (
                 <div className="space-y-2">
                   <select
+                    aria-label="Størrelse"
                     className={inputCls}
                     value={form.size ?? ''}
                     onChange={e => upd({ size: e.target.value })}>
@@ -2494,7 +2495,7 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
                 </div>
               ) : (
                 <div className="space-y-2">
-                  <input className={inputCls} value={form.size ?? ''}
+                  <input aria-label="Størrelse" className={inputCls} value={form.size ?? ''}
                     onChange={e => upd({ size: e.target.value })}
                     placeholder="F.eks. 38, M, L/XL…" />
                   {linkedSizes.length > 0 && (
@@ -2911,6 +2912,7 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
                           {isEditing ? (
                             <input
                               autoFocus
+                              aria-label="Visningsnavn for PDF-en"
                               className="text-sm font-medium text-stone-700 border-b border-stone-300 bg-transparent outline-none min-w-0 flex-1"
                               value={editingPdfName}
                               onChange={e => setEditingPdfName(e.target.value)}
@@ -2991,7 +2993,7 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
                               Frigjør plass
                             </button>
                           ))}
-                          <select value={typeVal}
+                          <select value={typeVal} aria-label={`Type for ${pdf.displayName?.trim() || pdf.name}`}
                             onChange={e => updatePdfType(pdf.id, e.target.value as PdfType)}
                             className="text-xs text-stone-400 bg-transparent border-none outline-none cursor-pointer hover:text-stone-600 transition-colors">
                             {PDF_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
@@ -2999,7 +3001,7 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
                         </div>
                       </div>
                     </div>
-                    <button onClick={() => removePdf(pdf.id)}
+                    <button onClick={() => removePdf(pdf.id)} aria-label={`Fjern ${pdf.displayName?.trim() || pdf.name}`}
                       className="p-1.5 rounded-lg hover:bg-red-50 text-stone-300 hover:text-red-400 transition-colors flex-shrink-0">
                       <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
@@ -3023,7 +3025,7 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
               {form.images.slice(1).map(img => (
                 <div key={img.id} className="relative group aspect-square rounded-xl overflow-hidden bg-stone-100">
                   <img src={img.url} alt="" className="w-full h-full object-cover" />
-                  <button onClick={() => removeImage(img.id)}
+                  <button onClick={() => removeImage(img.id)} aria-label="Fjern bildet"
                     className="absolute top-1.5 right-1.5 p-1.5 bg-white/90 rounded-full shadow opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-50">
                     <svg className="w-3 h-3 text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -3031,7 +3033,7 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
                   </button>
                 </div>
               ))}
-              <button onClick={() => setShowImgModal(true)}
+              <button onClick={() => setShowImgModal(true)} aria-label="Legg til bilde"
                 className="aspect-square rounded-xl border-2 border-dashed border-stone-200 hover:border-stone-300 hover:bg-stone-50 transition-colors flex items-center justify-center text-stone-300 hover:text-stone-400">
                 <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 4v16m8-8H4" />

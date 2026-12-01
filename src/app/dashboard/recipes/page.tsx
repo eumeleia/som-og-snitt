@@ -1776,7 +1776,7 @@ function RecipeDetail({ recipe, onBack, onSaved, onDelete }: {
       {/* Sticky sub-header */}
       <header className="border-b border-stone-200 bg-white/80 backdrop-blur-sm sticky z-10" style={{ top: '88px' }}>
         <div className="max-w-2xl mx-auto px-4 sm:px-6 py-3 flex items-center gap-3">
-          <button onClick={handleBack}
+          <button onClick={handleBack} aria-label="Tilbake"
             className="p-2 -ml-1 rounded-xl hover:bg-stone-100 transition-colors text-stone-500 flex-shrink-0">
             <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
@@ -1816,13 +1816,13 @@ function RecipeDetail({ recipe, onBack, onSaved, onDelete }: {
                   <div className="relative group rounded-2xl overflow-hidden bg-stone-100">
                     <img src={cover.url} alt="" className="w-full aspect-[5/4] object-cover"
                       style={{ objectPosition: `${form.focalX ?? 50}% ${form.focalY ?? 50}%` }} />
-                    <button onClick={() => removeImage(cover.id)}
+                    <button onClick={() => removeImage(cover.id)} aria-label="Fjern forsidebildet"
                       className="absolute top-3 right-3 p-2 bg-white/90 rounded-full shadow opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-50">
                       <svg className="w-4 h-4 text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
                       </svg>
                     </button>
-                    <button onClick={() => setShowImgModal(true)}
+                    <button onClick={() => setShowImgModal(true)} aria-label="Legg til bilde"
                       className="absolute bottom-3 right-3 p-2 bg-white/90 rounded-full shadow opacity-0 group-hover:opacity-100 transition-opacity hover:bg-stone-50">
                       <svg className="w-4 h-4 text-stone-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -1843,7 +1843,7 @@ function RecipeDetail({ recipe, onBack, onSaved, onDelete }: {
                         </button>
                       </div>
                     ))}
-                    <button onClick={() => setShowImgModal(true)}
+                    <button onClick={() => setShowImgModal(true)} aria-label="Legg til bilde"
                       className="aspect-square rounded-xl border-2 border-dashed border-stone-200 hover:border-stone-300 hover:bg-stone-50 transition-colors flex items-center justify-center text-stone-300 hover:text-stone-400">
                       <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 4v16m8-8H4" />
@@ -2102,6 +2102,7 @@ function RecipeDetail({ recipe, onBack, onSaved, onDelete }: {
                           {isEditing ? (
                             <input
                               autoFocus
+                              aria-label="Visningsnavn for PDF-en"
                               className="text-sm font-medium text-stone-700 border-b border-stone-300 bg-transparent outline-none min-w-0 flex-1"
                               value={editingPdfName}
                               onChange={e => setEditingPdfName(e.target.value)}
@@ -2169,7 +2170,7 @@ function RecipeDetail({ recipe, onBack, onSaved, onDelete }: {
                               Åpne ↗
                             </a>
                           )}
-                          <select value={typeVal}
+                          <select value={typeVal} aria-label={`Type for ${pdf.displayName?.trim() || pdf.name}`}
                             onChange={e => updatePdfType(pdf.id, e.target.value as PdfType)}
                             className="text-xs text-stone-400 bg-transparent border-none outline-none cursor-pointer hover:text-stone-600 transition-colors">
                             {PDF_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
@@ -2177,7 +2178,7 @@ function RecipeDetail({ recipe, onBack, onSaved, onDelete }: {
                         </div>
                       </div>
                     </div>
-                    <button onClick={() => removePdf(pdf.id)}
+                    <button onClick={() => removePdf(pdf.id)} aria-label={`Fjern ${pdf.displayName?.trim() || pdf.name}`}
                       className="p-1.5 rounded-lg hover:bg-red-50 text-stone-300 hover:text-red-400 transition-colors flex-shrink-0">
                       <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}

@@ -1678,7 +1678,7 @@ function InventoryDetail({ item, onBack, onSaved, onDelete }: {
       {/* Sticky sub-header */}
       <header className="border-b border-stone-200 bg-white/80 backdrop-blur-sm sticky z-10" style={{ top: '88px' }}>
         <div className="max-w-2xl mx-auto px-4 sm:px-6 py-3 flex items-center gap-3">
-          <button onClick={handleBack}
+          <button onClick={handleBack} aria-label="Tilbake"
             className="p-2 -ml-1 rounded-xl hover:bg-stone-100 transition-colors text-stone-500 flex-shrink-0">
             <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
@@ -1702,13 +1702,13 @@ function InventoryDetail({ item, onBack, onSaved, onDelete }: {
         {d.bilde ? (
           <div className="relative group rounded-2xl overflow-hidden bg-stone-100" style={{ height: '300px' }}>
             <img src={d.bilde} alt="" className="w-full h-full object-cover" />
-            <button onClick={() => upd({ bilde: '' })}
+            <button onClick={() => upd({ bilde: '' })} aria-label="Fjern bildet"
               className="absolute top-3 right-3 p-2 bg-white/90 rounded-full shadow opacity-0 group-hover:opacity-100 transition-opacity hover:bg-red-50">
               <svg className="w-4 h-4 text-red-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
               </svg>
             </button>
-            <button onClick={() => setShowImgModal(true)}
+            <button onClick={() => setShowImgModal(true)} aria-label="Bytt bilde"
               className="absolute bottom-3 right-3 p-2 bg-white/90 rounded-full shadow opacity-0 group-hover:opacity-100 transition-opacity hover:bg-stone-50">
               <svg className="w-4 h-4 text-stone-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
@@ -1756,7 +1756,7 @@ function InventoryDetail({ item, onBack, onSaved, onDelete }: {
               )}
             </div>
           ))}
-          <button onClick={() => setShowGalleryModal(true)}
+          <button onClick={() => setShowGalleryModal(true)} aria-label="Legg til bilde i galleriet"
             className="aspect-square rounded-xl border-2 border-dashed border-stone-200 hover:border-stone-300 hover:bg-stone-50 transition-colors flex flex-col items-center justify-center gap-1.5 text-stone-300 hover:text-stone-400">
             <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M12 4v16m8-8H4" />
@@ -2029,7 +2029,7 @@ function InventoryDetail({ item, onBack, onSaved, onDelete }: {
         {/* 5. Kjøpsdato */}
         <SectionHeading>Kjøpsdato</SectionHeading>
         <div className="flex gap-2">
-          <input type="date" className={`${inputCls} flex-1`} value={d.kjopsdato}
+          <input type="date" aria-label="Kjøpsdato" className={`${inputCls} flex-1`} value={d.kjopsdato}
             onChange={e => upd({ kjopsdato: e.target.value })} />
           <button
             onClick={() => upd({ kjopsdato: new Date().toISOString().split('T')[0] })}
