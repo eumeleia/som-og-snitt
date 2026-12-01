@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
+import { chip } from '@/lib/chip'
 import {
   MIGRATION_031, WISH_SELECT, autoFolders, folderLabel, formatPrice, membership, wishImageUrl,
   type AutoFolder, type Folder, type FolderKey, type FolderLink, type FolderRecipe, type Wish,
@@ -64,9 +65,6 @@ async function uploadWishImage(id: string, file: File): Promise<Pick<Wish, 'imag
   if (!res.ok) throw new Error(json.error ?? `Bildet ble ikke lagret (${res.status})`)
   return json
 }
-
-const chip = (on: boolean) =>
-  `shrink-0 h-8 px-3 rounded-full text-sm whitespace-nowrap border ${on ? 'bg-stone-800 text-white border-stone-800' : 'bg-white text-stone-700 border-stone-200'}`
 
 // The row above the list: Alle, Favoritter, Ønskeliste, Maria's own folders, and «Mapper»
 // for the rest (garment types and audiences), which shows the chosen one as a chip.

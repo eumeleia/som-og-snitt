@@ -12,6 +12,7 @@ import { deepClone } from '@/lib/deep-clone'
 import { describeError, type ErrorDetails } from '@/lib/error-details'
 import { ErrorDetailsView } from '@/components/ErrorDetailsView'
 import { hentTekstFraSide } from '@/lib/pdf-text'
+import { chip } from '@/lib/chip'
 import { hentArbeidskopi, slettArbeidskopi } from '@/lib/arbeidskopi'
 import {
   DndContext, closestCenter, PointerSensor, TouchSensor,
@@ -45,6 +46,9 @@ interface RecipeData {
   focalY: number
   sortOrder?: number
   rating?: number
+  // Absent rather than false, so marking and unmarking before the save leaves the form
+  // equal to what was read, and no save goes out.
+  wish?: true
 }
 
 interface Recipe { id: string; created_at: string; data: RecipeData }
@@ -1933,6 +1937,11 @@ function RecipeDetail({ recipe, onBack, onSaved, onDelete }: {
               )}
             </div>
           </div>
+          <label className="flex items-center gap-2 text-sm text-stone-800">
+            <input type="checkbox" checked={form.wish === true}
+              onChange={e => upd({ wish: e.target.checked ? true : undefined })} />
+            Ønskeliste
+          </label>
         </div>
 
         {/* ── 3. Størrelser ── */}
@@ -2274,6 +2283,7 @@ export default function RecipesPage() {
   const [orderSaving, setOrderSaving]       = useState(false)
   const [orderSaved, setOrderSaved]         = useState(false)
   const [minRating, setMinRating]           = useState(0)
+  const [wishOnly, setWishOnly]             = useState(false)
   const [starDropdownOpen, setStarDropdownOpen] = useState(false)
   const [categoryFilter, setCategoryFilter] = useState('')
   const starDropdownRef = useRef<HTMLDivElement>(null)
@@ -2406,8 +2416,11 @@ export default function RecipesPage() {
       || r.data.sizes.some(sz => sz.toLowerCase().includes(q))
     const matchesRating = minRating === 0 || (r.data.rating ?? 0) >= minRating
     const matchesCategory = !categoryFilter || r.data.category.toLowerCase() === categoryFilter.toLowerCase()
-    return matchesSearch && matchesRating && matchesCategory
+    const matchesWish = !wishOnly || r.data.wish === true
+    return matchesSearch && matchesRating && matchesCategory && matchesWish
   })
+  // Like Strikk: the count is the whole wish list, whatever else is filtered.
+  const wishCount = recipes.filter(r => r.data.wish === true).length
 
   const sortedFiltered = [...filtered].sort((a, b) => {
     if (sortBy === 'Nyeste') return new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
@@ -2612,6 +2625,10 @@ export default function RecipesPage() {
             )}
           </div>
 
+          <button onClick={() => setWishOnly(w => !w)} aria-pressed={wishOnly} className={chip(wishOnly)}>
+            Ønskeliste<span className={wishOnly ? 'text-white/60' : 'text-stone-400'}> {wishCount}</span>
+          </button>
+
           {orderSaving && <span className="text-xs text-stone-400 ml-1">Lagrer…</span>}
           {!orderSaving && orderSaved && <span className="text-xs text-emerald-500 font-medium ml-1">Lagret ✓</span>}
           {/* The pattern generator. Was a second round button by the + in the corner. */}
@@ -2639,7 +2656,7 @@ export default function RecipesPage() {
                 d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414A1 1 0 0119 9.414V19a2 2 0 01-2 2z" />
             </svg>
             <p className="font-serif text-2xl text-stone-400 font-light">
-              {recipes.length === 0 ? 'Ingen oppskrifter ennå' : 'Ingen treff'}
+              {recipes.length === 0 ? 'Ingen oppskrifter ennå' : wishOnly && wishCount === 0 ? 'Ønskelista er tom.' : 'Ingen treff'}
             </p>
             {recipes.length === 0 && (
               <>
