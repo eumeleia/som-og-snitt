@@ -12,6 +12,7 @@ import { deepClone } from '@/lib/deep-clone'
 import { OPEN_SY_PROJECT_EVENT } from '@/lib/menu-pin'
 import { PinToMenuButton } from '@/components/PinToMenuButton'
 import { hentTekstFraSide } from '@/lib/pdf-text'
+import { pdfStartPage, withLastPage } from '@/lib/pdf-pages'
 import {
   hentArbeidskopi, slettArbeidskopi, annotasjonerSomTekst, NOTAT_OVERSKRIFT,
 } from '@/lib/arbeidskopi'
@@ -79,6 +80,7 @@ interface ProjectData {
   pdfComments: PdfComment[]
   pdfAnnotations: PdfAnnotation[]
   pdfBookmarks?: Record<string, number>
+  pdfLastPages?: Record<string, number>
   sortOrder?: number
   completedDate?: string
 }
@@ -124,6 +126,7 @@ const EMPTY: ProjectData = {
   pdfComments: [],
   pdfAnnotations: [],
   pdfBookmarks: {},
+  pdfLastPages: {},
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -1138,12 +1141,17 @@ function PdfViewerModal({
     if (!target) { scrolledToInitialRef.current = true; return }
     const el = pageContainerRefs.current[target]
     if (el) { el.scrollIntoView({ behavior: 'instant', block: 'start' }); scrolledToInitialRef.current = true }
-  }, [pages, initialPage])
+    // Start page beyond the end (the file was replaced): stop waiting for it.
+    else if (!loading) scrolledToInitialRef.current = true
+  }, [pages, initialPage, loading])
 
   // Track which page is currently visible
   useEffect(() => {
     if (pages.length === 0) return
     const observer = new IntersectionObserver(entries => {
+      // Pages render one by one; until the start page exists and has been scrolled to,
+      // page 1 is what shows, and counting it would overwrite the saved last page.
+      if (!scrolledToInitialRef.current) return
       let bestRatio = 0; let bestPage = lastPageRef.current
       entries.forEach(e => {
         const p = parseInt((e.target as HTMLElement).dataset.page ?? '0', 10)
@@ -1613,7 +1621,6 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
   const [showFocalModal, setShowFocalModal]       = useState(false)
   const [showGalleryPicker, setShowGalleryPicker] = useState(false)
   const [showPdfViewer, setShowPdfViewer]         = useState<PdfItem | null>(null)
-  const [lastPdfPages, setLastPdfPages]           = useState<Record<string, number>>({})
   const [arbeidskopiStatus, setArbeidskopiStatus] = useState('')
   const [forrigeNotater, setForrigeNotater]       = useState<{ annotasjoner: PdfAnnotation[]; pdfs: PdfItem[] } | null>(null)
   // Trigger for bulk-hentingen under: økes bare når en NY Drive-PDF dukker opp
@@ -2079,6 +2086,16 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
   function setPdfBookmark(pdfId: string, page: number) {
     setForm(f => {
       const next = { ...f, pdfBookmarks: { ...(f.pdfBookmarks ?? {}), [pdfId]: page } }
+      pendingRef.current = next
+      return next
+    })
+  }
+
+  function setPdfLastPage(pdfId: string, page: number) {
+    setForm(f => {
+      const pdfLastPages = withLastPage(f.pdfLastPages, pdfId, page)
+      if (pdfLastPages === f.pdfLastPages) return f
+      const next = { ...f, pdfLastPages }
       pendingRef.current = next
       return next
     })
@@ -3151,12 +3168,12 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
           onUpdateAnnotation={updatePdfAnnotation}
           onDeleteAnnotation={deletePdfAnnotation}
           onMoveAnnotation={movePdfAnnotation}
-          initialPage={form.pdfBookmarks?.[showPdfViewer.id] ?? lastPdfPages[showPdfViewer.id] ?? 1}
+          initialPage={pdfStartPage(form.pdfBookmarks, form.pdfLastPages, showPdfViewer.id)}
           bookmarkPage={form.pdfBookmarks?.[showPdfViewer.id]}
           onSetBookmark={page => setPdfBookmark(showPdfViewer!.id, page)}
           onRemoveBookmark={() => removePdfBookmark(showPdfViewer!.id)}
           onClose={page => {
-            setLastPdfPages(prev => ({ ...prev, [showPdfViewer!.id]: page }))
+            setPdfLastPage(showPdfViewer!.id, page)
             setShowPdfViewer(null)
           }}
         />
@@ -3431,6 +3448,19 @@ function ProjectsPageInner() {
     setListPdfViewer(viewer)
     setListPdfAnnotations(p.data.pdfAnnotations ?? [])
     setListPdfBookmarks(p.data.pdfBookmarks ?? {})
+  }
+
+  function saveListPdfLastPage(page: number) {
+    const v = listPdfViewerRef.current
+    if (!v) return
+    const pdfLastPages = withLastPage(v.project.data.pdfLastPages, v.pdf.id, page)
+    if (pdfLastPages === v.project.data.pdfLastPages) return
+    const newData = {
+      ...v.project.data, pdfAnnotations: listPdfAnnotations, pdfBookmarks: listPdfBookmarks, pdfLastPages,
+    }
+    void supabase.from('projects').update({ data: newData }).eq('id', v.project.id)
+      .then(({ error }) => { if (error) console.error('[projects] pdfLastPages', error) })
+    setProjects(ps => ps.map(p => p.id === v.project.id ? { ...p, data: newData } : p))
   }
 
   function showToast(msg: string) {
@@ -3766,7 +3796,7 @@ function ProjectsPageInner() {
             setListPdfAnnotations(next)
             saveListPdfData(next, listPdfBookmarks)
           }}
-          initialPage={listPdfBookmarks[listPdfViewer.pdf.id] ?? 1}
+          initialPage={pdfStartPage(listPdfBookmarks, listPdfViewer.project.data.pdfLastPages, listPdfViewer.pdf.id)}
           bookmarkPage={listPdfBookmarks[listPdfViewer.pdf.id]}
           onSetBookmark={page => {
             const next = { ...listPdfBookmarks, [listPdfViewer!.pdf.id]: page }
@@ -3779,7 +3809,8 @@ function ProjectsPageInner() {
             setListPdfBookmarks(next)
             saveListPdfData(listPdfAnnotations, next)
           }}
-          onClose={() => {
+          onClose={page => {
+            saveListPdfLastPage(page)
             listPdfViewerRef.current = null
             setListPdfViewer(null)
           }}
