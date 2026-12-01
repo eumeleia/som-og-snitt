@@ -67,7 +67,7 @@ const DEFAULT_SETTINGS: ToolSettings = {
 }
 
 const UI_KEY = 'strikk-project-ui'
-const DEFAULT_UI = { jsTwoFinger: false, sizeMarks: true }
+const DEFAULT_UI: { jsTwoFinger: boolean; sizeMarks: boolean; lastTool: Tool } = { jsTwoFinger: false, sizeMarks: true, lastTool: 'marker' }
 const SIZE_MESSAGE_MS = 5000
 
 function readLocal<T>(key: string, fallback: T): T {
@@ -667,8 +667,13 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
   }
   const pageNow = () => pageAtCenter() ?? 1
   const [tool, setTool] = useState<Tool | null>(null)
+  // The marking button turns this one on and off; a choice in the tool menu replaces it.
+  const [lastTool, setLastTool] = useState<Tool>(() => {
+    const t = readLocal(UI_KEY, DEFAULT_UI).lastTool
+    return TOOLS.includes(t) ? t : DEFAULT_UI.lastTool
+  })
   const [menuOpen, setMenuOpen] = useState(false)
-  const [toolsOpen, setToolsOpen] = useState(false)
+  const [toolMenuOpen, setToolMenuOpen] = useState(false)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [settings, setSettings] = useState<ToolSettings>(() => readLocal('strikk-project-settings', DEFAULT_SETTINGS))
   const [countersVisible, setCountersVisible] = useState(false)
@@ -691,7 +696,7 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
     })
   }), [projectId])
   useEffect(() => { writeLocal('strikk-project-settings', settings) }, [settings])
-  useEffect(() => { writeLocal(UI_KEY, { jsTwoFinger, sizeMarks: sizeMarksOn }) }, [jsTwoFinger, sizeMarksOn])
+  useEffect(() => { writeLocal(UI_KEY, { jsTwoFinger, sizeMarks: sizeMarksOn, lastTool }) }, [jsTwoFinger, sizeMarksOn, lastTool])
 
   const sizeIndex = project.size_index
   const canMarkSize = sizeIndex !== null && sizeIndex >= 0 && sizeIndex < sizeLabels.length && sizeLabels.length > 1
@@ -788,9 +793,18 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
     if (step) change(step)
   }
 
-  function toggleTool(t: Tool) {
-    if (tool === t) { setTool(null); setSheetOpen(false) }
-    else { setTool(t); setSheetOpen(t !== 'eraser') }
+  // From the tool menu: always turns the tool on, and opens colour and width for marker and pen.
+  function pickTool(t: Tool) {
+    setTool(t)
+    setLastTool(t)
+    setSheetOpen(t !== 'eraser')
+    setToolMenuOpen(false)
+  }
+
+  function toggleMarking() {
+    setToolMenuOpen(false)
+    if (tool) { setTool(null); setSheetOpen(false) }
+    else setTool(lastTool)
   }
 
   const onCounterHeight = useCallback((h: number) => setCounterHeight(h), [])
@@ -817,7 +831,7 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
           bottomPadding={countersVisible ? counterHeight : 0}
           onStrokeAdd={s => commitAction([{ type: 'stroke_add', stroke: s }])}
           onStrokeSplits={splits => commitAction(splits.map(x => ({ type: 'stroke_split' as const, id: x.id, parts: x.parts })))}
-          onDrawStart={() => { setSheetOpen(false); setMenuOpen(false); setToolsOpen(false) }}
+          onDrawStart={() => { setSheetOpen(false); setMenuOpen(false); setToolMenuOpen(false) }}
         />
       )}
 
@@ -860,31 +874,44 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
           )}
         </div>
 
+        {pdf.kind === 'ready' && toolMenuOpen && (
+          // Catches the tap that closes the menu, so it does not draw on the page.
+          <div data-tool-menu-backdrop className="absolute inset-0 z-[5] pointer-events-auto" onClick={() => setToolMenuOpen(false)} />
+        )}
+
         {pdf.kind === 'ready' && (
-          <div className="absolute right-3 flex flex-col gap-2 items-end" style={{ top: 'calc(env(safe-area-inset-top) + 12px)' }}>
-            <div className="flex gap-2">
-              {undoStack.length > 0 && (
-                <RoundButton label={`Angre (${undoStack.length})`} on={false} onClick={undo}>
-                  <IconUndo />
-                </RoundButton>
-              )}
-              {canMarkSize && (
-                <RoundButton label={`Min størrelse (${sizeLabels[sizeIndex!]})`} on={sizeMarksOn} onClick={toggleSizeMarks}>
-                  <IconSizeMark />
-                </RoundButton>
-              )}
-              <RoundButton label="Øke/felle-kalkulator" on={calcOpen} onClick={() => setCalcOpen(true)}>
-                <span className="text-lg leading-none">±</span>
+          <div className="absolute right-3 z-10 flex flex-col gap-2 items-end" style={{ top: 'calc(env(safe-area-inset-top) + 12px)' }}>
+            <div data-top-bar className="flex gap-2">
+              <RoundButton
+                label={tool ? `Slå av ${TOOL_LABEL[tool].toLowerCase()}` : `Slå på ${TOOL_LABEL[lastTool].toLowerCase()}`}
+                on={tool !== null} onClick={toggleMarking}>
+                <ToolIcon tool={tool ?? lastTool} />
+                {lastTool !== 'eraser' && (
+                  <span aria-hidden className="absolute bottom-1 right-1 w-2.5 h-2.5 rounded-full border border-white"
+                    style={{ backgroundColor: settings[lastTool].color }} />
+                )}
               </RoundButton>
-              <RoundButton label="Tellere" on={countersVisible} onClick={() => setCountersVisible(v => !v)}>
+              <RoundButton label="Tellere" on={countersVisible} onClick={() => { setToolMenuOpen(false); setCountersVisible(v => !v) }}>
                 <IconCounter />
               </RoundButton>
-              <RoundButton label="Meny" on={menuOpen} onClick={() => { setMenuOpen(o => !o); setToolsOpen(false); setSheetOpen(false) }}>
+              <RoundButton label="Meny" on={toolMenuOpen} onClick={() => { setToolMenuOpen(o => !o); setMenuOpen(false); setSheetOpen(false) }}>
                 <IconMenu />
               </RoundButton>
             </div>
-            <ToolPicker tool={tool} open={toolsOpen} onOpenChange={setToolsOpen}
-              onPick={t => { toggleTool(t); setToolsOpen(false) }} />
+            {toolMenuOpen && (
+              <ToolMenu
+                tool={tool}
+                undoCount={undoStack.length}
+                onUndo={undo}
+                onPick={pickTool}
+                onCalc={() => { setToolMenuOpen(false); setCalcOpen(true) }}
+                sizeLabel={canMarkSize ? sizeLabels[sizeIndex!] : null}
+                sizeMarksOn={sizeMarksOn}
+                onToggleSize={toggleSizeMarks}
+                onSheet={() => { setToolMenuOpen(false); setMenuOpen(true) }}
+                onClose={() => setToolMenuOpen(false)}
+              />
+            )}
           </div>
         )}
 
@@ -1171,33 +1198,67 @@ function PhotosSection({ projectId }: { projectId: string }) {
 const TOOL_LABEL: Record<Tool, string> = { marker: 'Markeringstusj', pen: 'Penn', eraser: 'Viskelær' }
 const TOOLS: Tool[] = ['marker', 'pen', 'eraser']
 
-// One floating button for the drawing tools: shows the active one, and opens to all three.
-// Tapping the active tool again turns it off, as before.
-function ToolPicker({ tool, open, onOpenChange, onPick }: {
+// The hamburger's panel, right under the top bar: everything that used to float over the
+// recipe. Undo and the size switch keep it open, so they can be tapped again.
+function ToolMenu({ tool, undoCount, onUndo, onPick, onCalc, sizeLabel, sizeMarksOn, onToggleSize, onSheet, onClose }: {
   tool: Tool | null
-  open: boolean
-  onOpenChange: (open: boolean) => void
+  undoCount: number
+  onUndo: () => void
   onPick: (t: Tool) => void
+  onCalc: () => void
+  // Null when the project has no size to mark.
+  sizeLabel: string | null
+  sizeMarksOn: boolean
+  onToggleSize: () => void
+  onSheet: () => void
+  onClose: () => void
 }) {
-  const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    if (!open) return
-    function outside(e: PointerEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) onOpenChange(false)
-    }
-    document.addEventListener('pointerdown', outside)
-    return () => document.removeEventListener('pointerdown', outside)
-  }, [open, onOpenChange])
+    function esc(e: KeyboardEvent) { if (e.key === 'Escape') onClose() }
+    document.addEventListener('keydown', esc)
+    return () => document.removeEventListener('keydown', esc)
+  }, [onClose])
+  const row = 'w-full h-11 px-3 flex items-center gap-3 text-left text-sm text-stone-800 disabled:text-stone-400'
   return (
-    <div ref={ref} className="flex flex-col gap-2 items-end">
-      <RoundButton label={tool ? `Verktøy: ${TOOL_LABEL[tool]}` : 'Verktøy'} on={tool !== null} onClick={() => onOpenChange(!open)}>
-        <ToolIcon tool={tool ?? 'pen'} />
-      </RoundButton>
-      {open && TOOLS.map(t => (
-        <RoundButton key={t} label={tool === t ? `Slå av ${TOOL_LABEL[t].toLowerCase()}` : TOOL_LABEL[t]} on={tool === t} onClick={() => onPick(t)}>
-          <ToolIcon tool={t} />
-        </RoundButton>
-      ))}
+    <div role="dialog" aria-label="Verktøymeny" data-tool-menu
+      className="pointer-events-auto w-60 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-stone-300 bg-[#FAF7F4] shadow-lg py-1">
+      <button onClick={onUndo} disabled={undoCount === 0} className={row}>
+        <IconUndo />
+        <span className="flex-1">Angre</span>
+        {undoCount > 0 && <span className="text-xs text-stone-500 tabular-nums">{undoCount}</span>}
+      </button>
+
+      <div className="grid grid-cols-3 gap-1 px-2 py-1.5 border-t border-stone-200">
+        {TOOLS.map(t => (
+          <button key={t} onClick={() => onPick(t)} aria-pressed={tool === t}
+            className={`h-14 rounded-xl flex flex-col items-center justify-center gap-1 text-[11px] ${
+              tool === t ? 'bg-[#2E5339] text-white' : 'text-stone-700'
+            }`}>
+            <ToolIcon tool={t} />
+            {TOOL_LABEL[t]}
+          </button>
+        ))}
+      </div>
+
+      <button onClick={onCalc} className={`${row} border-t border-stone-200`}>
+        <span className="w-5 text-center text-lg leading-none">±</span>
+        <span className="flex-1">Øke/felle-kalkulator</span>
+      </button>
+
+      {sizeLabel !== null && (
+        <button onClick={onToggleSize} aria-pressed={sizeMarksOn} className={`${row} border-t border-stone-200`}>
+          <IconSizeMark />
+          <span className="flex-1 truncate">Min størrelse ({sizeLabel})</span>
+          <span className={`shrink-0 relative w-9 h-5 rounded-full transition-colors ${sizeMarksOn ? 'bg-[#2E5339]' : 'bg-stone-300'}`}>
+            <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${sizeMarksOn ? 'translate-x-4' : ''}`} />
+          </span>
+        </button>
+      )}
+
+      <button onClick={onSheet} className={`${row} border-t border-stone-200`}>
+        <IconPin />
+        <span className="flex-1">Gjeldende side og innstillinger</span>
+      </button>
     </div>
   )
 }
@@ -1283,7 +1344,7 @@ function MenuSheet({ currentPage, onGoTo, onSetHere, onClear, pinLabel, pinBusy,
 function RoundButton({ label, on, onClick, children }: { label: string; on: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
     <button aria-label={label} aria-pressed={on} title={label} onClick={onClick}
-      className={`pointer-events-auto w-11 h-11 rounded-full flex items-center justify-center shadow-md border transition-colors ${
+      className={`pointer-events-auto relative w-11 h-11 rounded-full flex items-center justify-center shadow-md border transition-colors ${
         on ? 'bg-[#2E5339] border-[#2E5339] text-white' : 'bg-white/95 border-stone-300 text-stone-700'
       }`}>
       {children}
@@ -1314,6 +1375,9 @@ function IconSizeMark() {
 }
 function IconUndo() {
   return <svg {...iconProps}><path d="M9 14L4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 010 11H11" /></svg>
+}
+function IconPin() {
+  return <svg {...iconProps}><path d="M9 4h6" /><path d="M10 4v5l-3 4h10l-3-4V4" /><path d="M12 13v7" /></svg>
 }
 function IconMenu() {
   return <svg {...iconProps}><path d="M4 7h16" /><path d="M4 12h16" /><path d="M4 17h16" /></svg>
