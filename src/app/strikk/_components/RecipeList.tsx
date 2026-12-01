@@ -46,6 +46,13 @@ const CONNECT_MESSAGES: Record<string, { text: string; ok: boolean }> = {
 // which the storage answers with 429) before the list can scroll.
 const PAGE = 40
 
+// Where Maria was when she opened a recipe, so coming back (the reader's back button or the
+// browser's) puts the same row at the same height. The list loads anew each time, so the
+// browser's own scroll restoration lands at the top.
+const RETURN_KEY = 'strikk-oppskrifter-retur'
+interface ReturnPlace { filter: string; folder: FolderKey; count: number; anchorId: string; offset: number }
+const HEADER_PX = 88
+
 async function createRow(driveFileId: string, fileName: string): Promise<KnitRecipe> {
   const res = await fetch('/api/strikk/oppskrifter', {
     method: 'POST',
@@ -245,6 +252,52 @@ export default function RecipeList() {
   const total = shownItems?.length ?? 0
   const pageItems = useMemo(() => shownItems?.slice(0, pageCount) ?? null, [shownItems, pageCount])
   const sentinel = useRef<HTMLDivElement>(null)
+
+  function rememberPlace() {
+    const rows = [...document.querySelectorAll<HTMLElement>('[data-recipe-id]')]
+    const top = rows.find(el => el.getBoundingClientRect().bottom > HEADER_PX)
+    if (!top) return
+    const place: ReturnPlace = {
+      filter: JSON.stringify(filter), folder, count: pageCount,
+      anchorId: top.dataset.recipeId!, offset: top.getBoundingClientRect().top,
+    }
+    try { sessionStorage.setItem(RETURN_KEY, JSON.stringify(place)) } catch { /* not kept */ }
+  }
+
+  // Once the list and the filter data are in (both can change the order), the same folder
+  // and number of rows come back, then the row is scrolled to where it was.
+  const restoring = useRef<ReturnPlace | null>(null)
+  // Bumped with the restore, so the scroll runs even when folder and rows did not change.
+  const [restoreTick, setRestoreTick] = useState(0)
+  const listReady = list.kind === 'ready' && filterData.kind !== 'loading' && !!shownItems
+  useEffect(() => {
+    if (!listReady) return
+    let place: ReturnPlace | null = null
+    try {
+      const raw = sessionStorage.getItem(RETURN_KEY)
+      sessionStorage.removeItem(RETURN_KEY)
+      place = raw ? JSON.parse(raw) : null
+    } catch { /* nothing kept */ }
+    if (!place || place.filter !== JSON.stringify(filter)) return
+    const p = place
+    restoring.current = p
+    const raf = requestAnimationFrame(() => {
+      setFolder(p.folder)
+      setPaging({ key: JSON.stringify([filter, p.folder]), count: Math.max(PAGE, p.count) })
+      setRestoreTick(n => n + 1)
+    })
+    return () => cancelAnimationFrame(raf)
+    // Only the first time the list is ready on this visit.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [listReady])
+  useEffect(() => {
+    const p = restoring.current
+    if (!p) return
+    const el = document.querySelector<HTMLElement>(`[data-recipe-id="${p.anchorId}"]`)
+    if (!el) return
+    restoring.current = null
+    window.scrollTo(0, window.scrollY + el.getBoundingClientRect().top - p.offset)
+  }, [pageItems, restoreTick])
   useEffect(() => {
     const el = sentinel.current
     if (!el || pageCount >= total) return
@@ -384,14 +437,14 @@ export default function RecipeList() {
           {pageItems.map(({ recipe: r, result }) => {
             const elsewhere = visibleIds !== null && !visibleIds.has(r.drive_file_id)
             return (
-              <li key={r.id} className="flex items-center">
+              <li key={r.id} data-recipe-id={r.id} className="flex items-center">
                 {elsewhere ? (
                   <div className="flex-1 min-w-0 px-4 py-3">
                     <div className="text-base text-stone-500 truncate">{r.title}</div>
                     <div className="text-sm text-amber-800">Ligger ikke i Strikk-Disken, trolig i den private Disken.</div>
                   </div>
                 ) : (
-                  <Link href={`/strikk/oppskrifter/${r.id}`} className="flex-1 min-w-0 pl-3 pr-1 py-3 flex gap-3 items-start active:bg-stone-50">
+                  <Link href={`/strikk/oppskrifter/${r.id}`} onClick={rememberPlace} className="flex-1 min-w-0 pl-3 pr-1 py-3 flex gap-3 items-start active:bg-stone-50">
                     <Thumbnail recipe={r} />
                     <div className="flex-1 min-w-0">
                     <div className="text-base text-stone-800 truncate">{r.title}</div>
