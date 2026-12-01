@@ -20,15 +20,19 @@ const STRIKK_ICONS: Record<string, IconName> = {
   '/strikk/oppskrifter': 'book', '/strikk/prosjekter': 'folder', '/strikk/garnlager': 'yarn',
 }
 
+// Teknikker is shared between the modes (pathMode gives null), so it is a tab in both rows and
+// the row shown on it is the one of the mode Maria came from.
+const TECHNIQUES_TAB = { label: 'Teknikker', href: '/dashboard/techniques' }
+
 // Top tabs per mode. Tools sit behind «Verktøy»; sewing has none yet.
 export const MODE_TABS: Record<Mode, { nav: { label: string; href: string }[]; tools: { label: string; href: string }[] }> = {
-  strikk: { nav: STRIKK_NAV, tools: STRIKK_TOOLS },
+  strikk: { nav: [...STRIKK_NAV, TECHNIQUES_TAB], tools: STRIKK_TOOLS },
   sy: {
     nav: [
       { label: 'Oppskrifter', href: '/dashboard/recipes' },
       { label: 'Prosjekter', href: '/dashboard/projects' },
       { label: 'Lager', href: '/dashboard/inventory' },
-      { label: 'Teknikker', href: '/dashboard/techniques' },
+      TECHNIQUES_TAB,
     ],
     tools: [],
   },

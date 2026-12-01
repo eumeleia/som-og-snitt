@@ -9,7 +9,7 @@ describe('pathMode', () => {
     expect(pathMode('/dashboard/embroidery/arranger')).toBe('sy')
     expect(pathMode('/dashboard/oppskrifter/ny')).toBe('sy')
     expect(pathMode('/dashboard')).toBeNull()
-    expect(pathMode('/dashboard/techniques')).toBe('sy')
+    expect(pathMode('/dashboard/techniques')).toBeNull()
     expect(pathMode('/dashboard/settings')).toBeNull()
     expect(pathMode('/strikkefasthet')).toBeNull()
   })
@@ -27,7 +27,9 @@ describe('modeBootScript', () => {
   it('agrees with pathMode, then falls back to storage, then strikk', () => {
     expect(boot('/strikk/oppskrifter', 'sy')).toBe('strikk')
     expect(boot('/dashboard/inventory', 'strikk')).toBe('sy')
-    expect(boot('/dashboard/techniques', 'strikk')).toBe('sy')
+    // Teknikker is shared: it keeps the mode Maria came from.
+    expect(boot('/dashboard/techniques', 'strikk')).toBe('strikk')
+    expect(boot('/dashboard/techniques', 'sy')).toBe('sy')
     expect(boot('/dashboard', 'sy')).toBe('sy')
     expect(boot('/dashboard', null)).toBe('strikk')
     expect(boot('/dashboard', 'tull')).toBe('strikk')
