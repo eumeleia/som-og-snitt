@@ -3458,9 +3458,17 @@ function ProjectsPageInner() {
     const newData = {
       ...v.project.data, pdfAnnotations: listPdfAnnotations, pdfBookmarks: listPdfBookmarks, pdfLastPages,
     }
-    void supabase.from('projects').update({ data: newData }).eq('id', v.project.id)
-      .then(({ error }) => { if (error) console.error('[projects] pdfLastPages', error) })
-    setProjects(ps => ps.map(p => p.id === v.project.id ? { ...p, data: newData } : p))
+    writeListProjectData(v.project.id, newData)
+  }
+
+  // The query builder only sends the request when it is awaited or then'ed.
+  function writeListProjectData(id: string, data: ProjectData) {
+    void supabase.from('projects').update({ data }).eq('id', id).then(({ error }) => {
+      if (!error) return
+      console.error('[projects] list PDF save', error)
+      showToast('Kunne ikke lagre. Prøv igjen.')
+    })
+    setProjects(ps => ps.map(p => p.id === id ? { ...p, data } : p))
   }
 
   function showToast(msg: string) {
@@ -3506,9 +3514,7 @@ function ProjectsPageInner() {
   function saveListPdfData(annotations: PdfAnnotation[], bookmarks: Record<string, number>) {
     const v = listPdfViewerRef.current
     if (!v) return
-    const newData = { ...v.project.data, pdfAnnotations: annotations, pdfBookmarks: bookmarks }
-    supabase.from('projects').update({ data: newData }).eq('id', v.project.id)
-    setProjects(ps => ps.map(p => p.id === v.project.id ? { ...p, data: newData } : p))
+    writeListProjectData(v.project.id, { ...v.project.data, pdfAnnotations: annotations, pdfBookmarks: bookmarks })
   }
 
   const filtered = projects.filter(p =>
