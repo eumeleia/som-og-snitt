@@ -1,8 +1,17 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { supabase } from '@/lib/supabase'
-import { STASH_SELECT, type StashRow } from '../_lib/stash'
+import { allocationSkeins, type StashRow } from '../_lib/stash'
+import { fetchStash } from '../_lib/stash-client'
+
+// What the project had of the row: its own skeins, or the whole row with a leftover.
+function hadText(r: StashRow, projectId: string): string {
+  const a = r.allocations.find(x => x.project_id === projectId)
+  if (!a) return ''
+  const n = allocationSkeins(r, a)
+  const rest = a.skeins === null && r.leftover_g ? ` + rest ~${r.leftover_g} g` : ''
+  return `hadde ${String(n).replace('.', ',')} nøste${n === 1 ? '' : 'r'}${rest}`
+}
 
 function yarnLabel(y: StashRow['strikk_yarn']): string {
   if (!y) return 'Ukjent garn'
@@ -25,8 +34,8 @@ export default function CompleteProjectModal({ projectId, onDone, onCancel }: {
 
   useEffect(() => {
     let cancelled = false
-    supabase.from('strikk_yarn_stash').select(STASH_SELECT).eq('project_id', projectId).then(({ data }) => {
-      if (!cancelled) setRows((data ?? []) as unknown as StashRow[])
+    fetchStash({ projectId }).then(({ data }) => {
+      if (!cancelled) setRows(data ?? [])
     })
     return () => { cancelled = true }
   }, [projectId])
@@ -66,7 +75,7 @@ export default function CompleteProjectModal({ projectId, onDone, onCancel }: {
                 <div key={r.id} className="rounded-lg border border-stone-200 bg-white p-2.5">
                   <p className="text-sm text-stone-700 mb-1.5">
                     {yarnLabel(r.strikk_yarn)} — {[r.color_number, r.color_name].filter(Boolean).join(' · ') || 'ukjent farge'}
-                    <span className="text-stone-400"> · hadde {r.skein_count} nøste{r.skein_count === 1 ? '' : 'r'}</span>
+                    <span className="text-stone-400"> · {hadText(r, projectId)}</span>
                   </p>
                   <div className="flex gap-2">
                     <label className="flex-1 flex flex-col gap-0.5">

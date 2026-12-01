@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { freeSkeins, projectSkeins, skeinsText, stashThumbnailUrl, type StashRow } from '../_lib/stash'
+import { activeAllocations, freeSkeins, isActiveProject, skeinsText, stashThumbnailUrl, type StashAllocation, type StashRow } from '../_lib/stash'
 import { fetchStash } from '../_lib/stash-client'
 import { spellingKey } from '../_lib/yarns'
 import StashRowEditor, { patchStash } from './StashRowEditor'
@@ -11,11 +11,19 @@ function yarnLabel(y: StashRow['strikk_yarn']): string {
   return [y.brand, y.name].filter(Boolean).join(' ')
 }
 const colourText = (r: StashRow) => [r.color_number, r.color_name].filter(Boolean).join(' · ') || 'ukjent farge'
+// This project's share: «3 nøster av 8», the whole row, or (done) what it used.
+function shareText(row: StashRow, a: StashAllocation | undefined): string {
+  if (!a) return ''
+  if (!isActiveProject(a.strikk_project)) return a.skeins === null ? 'hele raden, brukt' : `${skeinsText(a.skeins)}, brukt`
+  if (a.skeins === null) return row.skein_count > 0 ? skeinsText(row.skein_count) : `rest ~${row.leftover_g ?? 0} g`
+  return `${skeinsText(a.skeins)} av ${String(row.skein_count).replace('.', ',')}`
+}
 const nb = (a: string, b: string) => a.localeCompare(b, 'nb', { sensitivity: 'base', numeric: true })
 
 // Garn fra Garnlageret tildelt dette prosjektet — et annet garn-begrep enn «Garn»-seksjonen
 // over (som er oppskriftens garnlinjer/katalogvalg): dette er de FYSISKE nøstene Maria har
-// satt til side. En rad ligger samlet i lageret; prosjektet kan få alle eller noen av nøstene.
+// satt til side. En rad ligger samlet i lageret; prosjektet kan få alle eller noen av nøstene,
+// og andre prosjekter kan ha resten. Garn tas bare fra ledige nøster.
 export default function AssignedYarnStash({ projectId }: { projectId: string }) {
   const [all, setAll] = useState<StashRow[] | null>(null)
   const [picking, setPicking] = useState(false)
@@ -41,15 +49,16 @@ export default function AssignedYarnStash({ projectId }: { projectId: string }) 
     return () => { cancelled = true }
   }, [])
 
-  const assigned = useMemo(() => (all ?? []).filter(r => r.project_id === projectId), [all, projectId])
+  const shareOf = (r: StashRow): StashAllocation | undefined => r.allocations.find(a => a.project_id === projectId)
+  const assigned = useMemo(() => (all ?? []).filter(r => r.allocations.some(a => a.project_id === projectId)), [all, projectId])
 
-  // What can be picked: free yarn, and yarn planned for a project not started yet (shown with
-  // a note). Yarn in a project that is going does not show. Alphabetical by brand, name, colour.
+  // What can be picked: approved yarn with free skeins, or a leftover no project has.
+  // Alphabetical by brand, name, colour.
   const available = useMemo(() => {
     const words = spellingKey(query).split(' ').filter(Boolean)
     return (all ?? [])
-      .filter(r => r.status === 'godkjent' && r.project_id !== projectId)
-      .filter(r => !r.project_id || r.strikk_project?.status === 'planned')
+      .filter(r => r.status === 'godkjent' && !r.allocations.some(a => a.project_id === projectId))
+      .filter(r => freeSkeins(r) > 0 || (activeAllocations(r).length === 0 && (r.leftover_g ?? 0) > 0))
       .filter(r => {
         if (!words.length) return true
         const hay = spellingKey(`${yarnLabel(r.strikk_yarn)} ${r.color_number ?? ''} ${r.color_name ?? ''} ${r.dye_lot ?? ''}`)
@@ -61,19 +70,26 @@ export default function AssignedYarnStash({ projectId }: { projectId: string }) 
 
   function choose(r: StashRow) {
     setChosen(r)
-    setCount(String(r.project_id ? r.skein_count : freeSkeins(r) || r.skein_count).replace('.', ','))
+    const free = freeSkeins(r)
+    setCount(free > 0 ? String(free).replace('.', ',') : '')
   }
+
+  // The row's other active shares stay; this project's is added or taken away.
+  const othersOf = (r: StashRow) => activeAllocations(r)
+    .filter(a => a.project_id !== projectId).map(a => ({ project_id: a.project_id, skeins: a.skeins }))
 
   async function assign() {
     if (!chosen) return
-    const n = Number(count.replace(',', '.'))
-    if (!Number.isFinite(n) || n <= 0 || n > chosen.skein_count) {
-      setError(`Antall må være mellom 0 og ${String(chosen.skein_count).replace('.', ',')}`)
+    const free = freeSkeins(chosen)
+    // Empty: the whole row, which only a row without other projects can give.
+    const n = count.trim() === '' ? null : Number(count.replace(',', '.'))
+    if (n !== null && (!Number.isFinite(n) || n <= 0 || n > free)) {
+      setError(`Antall må være mellom 0 og ${String(free).replace('.', ',')}`)
       return
     }
     setError(null)
     try {
-      await patchStash(chosen.id, { project_id: projectId, project_skeins: n < chosen.skein_count ? n : null })
+      await patchStash(chosen.id, { allocations: [...othersOf(chosen), { project_id: projectId, skeins: n }] })
       setChosen(null)
       setPicking(false)
       setQuery('')
@@ -83,9 +99,9 @@ export default function AssignedYarnStash({ projectId }: { projectId: string }) 
     }
   }
 
-  async function unassign(id: string) {
+  async function unassign(row: StashRow) {
     try {
-      await patchStash(id, { project_id: null })
+      await patchStash(row.id, { allocations: othersOf(row) })
       await load()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Noe gikk galt')
@@ -109,13 +125,11 @@ export default function AssignedYarnStash({ projectId }: { projectId: string }) 
               <button onClick={() => setEditing(e => (e === row.id ? null : row.id))} aria-expanded={editing === row.id}
                 className="flex-1 min-w-0 text-left text-sm text-stone-700 truncate hover:underline">
                 {yarnLabel(row.strikk_yarn)} — {colourText(row)}
-                <span className="text-stone-400">
-                  {' · '}{row.project_skeins != null
-                    ? `${skeinsText(projectSkeins(row))} av ${String(row.skein_count).replace('.', ',')}`
-                    : skeinsText(row.skein_count)}
-                </span>
+                <span className="text-stone-400">{' · '}{shareText(row, shareOf(row))}</span>
               </button>
-              <button onClick={() => void unassign(row.id)} title="Fjern fra prosjektet" className="text-xs text-stone-300 hover:text-red-500 shrink-0">✕</button>
+              {isActiveProject(shareOf(row)?.strikk_project) && (
+                <button onClick={() => void unassign(row)} title="Fjern fra prosjektet" className="text-xs text-stone-300 hover:text-red-500 shrink-0">✕</button>
+              )}
             </div>
             {editing === row.id && (
               <StashRowEditor row={row} onClose={() => setEditing(null)}
@@ -136,23 +150,17 @@ export default function AssignedYarnStash({ projectId }: { projectId: string }) 
                 <button key={row.id} onClick={() => choose(row)}
                   className={`text-left text-sm px-2 py-1.5 rounded-md ${chosen?.id === row.id ? 'bg-white ring-1 ring-stone-300' : 'hover:bg-white'} text-stone-700`}>
                   {yarnLabel(row.strikk_yarn)} — {colourText(row)}
-                  <span className="text-stone-400"> · {skeinsText(row.project_id ? row.skein_count : freeSkeins(row))}</span>
-                  {row.project_id && (
-                    <span className="block text-xs text-amber-700">Planlagt i et annet prosjekt: {row.strikk_project?.name ?? 'ukjent'}</span>
-                  )}
+                  <span className="text-stone-400"> · {freeSkeins(row) > 0 ? `${skeinsText(freeSkeins(row))} ledig${freeSkeins(row) === 1 ? '' : 'e'}` : `rest ~${row.leftover_g} g`}</span>
                 </button>
               ))}
             </div>
             {chosen && (
               <div className="flex flex-wrap items-end gap-2 border-t border-stone-200 pt-2">
                 <label className="text-xs text-stone-500">Nøster til dette prosjektet
-                  <input inputMode="decimal" value={count} onChange={e => setCount(e.target.value)}
+                  <input inputMode="decimal" value={count} placeholder="Alt" onChange={e => setCount(e.target.value)}
                     className="block w-28 px-2 py-1.5 rounded-md border border-stone-200 bg-white text-sm" />
                 </label>
                 <button onClick={() => void assign()} className="px-3 py-1.5 rounded-md bg-stone-800 text-white text-sm">Tildel</button>
-                {chosen.project_id && (
-                  <p className="w-full text-xs text-amber-700">Garnet flyttes fra «{chosen.strikk_project?.name ?? 'det andre prosjektet'}» til dette.</p>
-                )}
               </div>
             )}
             <button onClick={() => { setPicking(false); setChosen(null); setQuery('') }} className="self-start text-sm text-stone-400 px-1">Avbryt</button>

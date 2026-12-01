@@ -1,14 +1,28 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
-import { MISSING_COLUMN, STASH_SELECTS, STASH_STATUSES } from '@/app/strikk/_lib/stash'
+import { MISSING_COLUMN, STASH_SELECTS, STASH_STATUSES, checkAllocations, isActiveProject, parseAllocations, type AllocationInput } from '@/app/strikk/_lib/stash'
 
-// anon/authenticated har bare SELECT på strikk_yarn_stash (migrasjon 024). Alt Maria
-// retter, slår sammen, godkjenner eller sletter i Garnlager, går herfra.
+// anon/authenticated har bare SELECT på strikk_yarn_stash og strikk_yarn_stash_project
+// (migrasjon 024/035). Alt Maria retter, tildeler, slår sammen, godkjenner eller sletter i
+// Garnlager, går herfra.
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
   process.env.SUPABASE_SERVICE_ROLE_KEY!,
 )
 
+class BadRequest extends Error {}
+
+async function readRow(id: string) {
+  let res = null as { data: unknown; error: { code?: string; message: string } | null } | null
+  for (const select of STASH_SELECTS) {
+    res = await supabaseAdmin.from('strikk_yarn_stash').select(select).eq('id', id).maybeSingle()
+    if (res.error?.code !== MISSING_COLUMN) break
+  }
+  return res!
+}
+
+// allocations: the row's whole list of shares in planned and in-progress projects; it
+// replaces the active ones. Shares in done projects are history and are left alone.
 export async function PATCH(req: NextRequest, ctx: RouteContext<'/api/strikk/garnlager/[id]'>) {
   try {
     const { id } = await ctx.params
@@ -17,29 +31,48 @@ export async function PATCH(req: NextRequest, ctx: RouteContext<'/api/strikk/gar
 
     const str = (k: string) => {
       if (body[k] === undefined) return
-      if (body[k] !== null && typeof body[k] !== 'string') throw new Error(`${k} må være tekst eller null`)
+      if (body[k] !== null && typeof body[k] !== 'string') throw new BadRequest(`${k} må være tekst eller null`)
       patch[k] = body[k] === null ? null : (body[k] as string).trim() || null
     }
     const num = (k: string) => {
       if (body[k] === undefined) return
-      if (body[k] !== null && typeof body[k] !== 'number') throw new Error(`${k} må være tall eller null`)
+      if (body[k] !== null && typeof body[k] !== 'number') throw new BadRequest(`${k} må være tall eller null`)
       patch[k] = body[k]
     }
-    str('color_number'); str('color_name'); str('note'); str('project_id')
-    num('skein_count'); num('leftover_g'); num('project_skeins')
-    // Skeins set aside for the project: not more than the row has, and gone with the project.
-    if (patch.project_id === null) patch.project_skeins = null
-    if (typeof patch.project_skeins === 'number') {
-      let total = typeof patch.skein_count === 'number' ? patch.skein_count : null
-      if (total === null) {
-        const { data: cur } = await supabaseAdmin.from('strikk_yarn_stash').select('skein_count').eq('id', id).maybeSingle()
-        total = cur ? Number(cur.skein_count) : null
+    str('color_number'); str('color_name'); str('note')
+    num('skein_count'); num('leftover_g')
+
+    let allocs: AllocationInput[] | null = null
+    if (body.allocations !== undefined) {
+      const parsed = parseAllocations(body.allocations)
+      if ('error' in parsed) return NextResponse.json({ error: parsed.error }, { status: 400 })
+      allocs = parsed
+    }
+
+    // The shares must fit in the row, whether the shares or the row's skeins change.
+    let active: { project_id: string }[] = []
+    if (allocs || typeof patch.skein_count === 'number') {
+      const [{ data: cur, error: curErr }, { data: shares, error: sharesErr }] = await Promise.all([
+        supabaseAdmin.from('strikk_yarn_stash').select('skein_count').eq('id', id).maybeSingle(),
+        supabaseAdmin.from('strikk_yarn_stash_project').select('project_id, skeins, strikk_project(status)').eq('stash_id', id),
+      ])
+      if (curErr || sharesErr) return NextResponse.json({ error: (curErr ?? sharesErr)!.message }, { status: 500 })
+      if (!cur) return NextResponse.json({ error: 'Fant ikke raden' }, { status: 404 })
+      active = ((shares ?? []) as unknown as { project_id: string; skeins: number | null; strikk_project: { status: string } | null }[])
+        .filter(a => isActiveProject(a.strikk_project))
+      const total = typeof patch.skein_count === 'number' ? patch.skein_count : Number(cur.skein_count)
+      if (allocs && allocs.length) {
+        const { data: projects, error: projErr } = await supabaseAdmin.from('strikk_project').select('id, status').in('id', allocs.map(a => a.project_id))
+        if (projErr) return NextResponse.json({ error: projErr.message }, { status: 500 })
+        for (const a of allocs) {
+          const p = (projects ?? []).find(x => x.id === a.project_id)
+          if (!p) return NextResponse.json({ error: 'Fant ikke prosjektet' }, { status: 404 })
+          if (!isActiveProject(p)) return NextResponse.json({ error: 'Garn kan bare tildeles planlagte og pågående prosjekter herfra' }, { status: 400 })
+        }
       }
-      if ((patch.project_skeins as number) <= 0 || (total !== null && (patch.project_skeins as number) > total)) {
-        return NextResponse.json({ error: `Antall nøster til prosjektet må være mellom 0 og ${total ?? 'antallet i lageret'}` }, { status: 400 })
-      }
-      // All of them is the same as the whole row.
-      if (total !== null && patch.project_skeins === total) patch.project_skeins = null
+      const checked = checkAllocations(total, allocs ?? (active as unknown as AllocationInput[]))
+      if ('error' in checked) return NextResponse.json({ error: checked.error }, { status: 400 })
+      if (allocs) allocs = checked.allocs
     }
 
     if (body.status !== undefined) {
@@ -57,27 +90,29 @@ export async function PATCH(req: NextRequest, ctx: RouteContext<'/api/strikk/gar
       }
     }
 
-    // Before migration 029: a whole-row assignment (project_skeins null) still works without
-    // the column; only a part of the row needs it.
-    const update = async (select: string) =>
-      supabaseAdmin.from('strikk_yarn_stash').update(patch).eq('id', id).select(select).maybeSingle()
-    let res = null as Awaited<ReturnType<typeof update>> | null
-    for (let i = 0; i < STASH_SELECTS.length; i++) {
-      res = await update(STASH_SELECTS[i])
-      if (res.error?.code !== MISSING_COLUMN) break
-      if (res.error.message.includes('project_skeins') && 'project_skeins' in patch) {
-        if (patch.project_skeins !== null) {
-          return NextResponse.json({ error: 'Kjør migrasjon 029 i Supabase for å tildele bare noen av nøstene.' }, { status: 409 })
-        }
-        delete patch.project_skeins
-        i--
+    const { data: updated, error } = await supabaseAdmin.from('strikk_yarn_stash').update(patch).eq('id', id).select('id').maybeSingle()
+    if (error) return NextResponse.json({ error: `Klarte ikke lagre: ${error.message}` }, { status: 500 })
+    if (!updated) return NextResponse.json({ error: 'Fant ikke raden' }, { status: 404 })
+
+    if (allocs) {
+      const keep = new Set(allocs.map(a => a.project_id))
+      const gone = active.map(a => a.project_id).filter(p => !keep.has(p))
+      if (gone.length) {
+        const { error: delErr } = await supabaseAdmin.from('strikk_yarn_stash_project').delete().eq('stash_id', id).in('project_id', gone)
+        if (delErr) return NextResponse.json({ error: `Lagret raden, men ikke tildelingene: ${delErr.message}` }, { status: 500 })
+      }
+      if (allocs.length) {
+        const { error: upErr } = await supabaseAdmin.from('strikk_yarn_stash_project')
+          .upsert(allocs.map(a => ({ stash_id: id, project_id: a.project_id, skeins: a.skeins })), { onConflict: 'stash_id,project_id' })
+        if (upErr) return NextResponse.json({ error: `Lagret raden, men ikke tildelingene: ${upErr.message}` }, { status: 500 })
       }
     }
-    if (res?.error) return NextResponse.json({ error: `Klarte ikke lagre: ${res.error.message}` }, { status: 500 })
-    if (!res?.data) return NextResponse.json({ error: 'Fant ikke raden' }, { status: 404 })
+
+    const res = await readRow(id)
+    if (res.error) return NextResponse.json({ error: res.error.message }, { status: 500 })
     return NextResponse.json(res.data)
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : 'Ukjent feil' }, { status: err instanceof Error && /må være/.test(err.message) ? 400 : 500 })
+    return NextResponse.json({ error: err instanceof Error ? err.message : 'Ukjent feil' }, { status: err instanceof BadRequest ? 400 : 500 })
   }
 }
 

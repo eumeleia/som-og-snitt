@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
-import { mergeStashData, STASH_SELECT } from '@/app/strikk/_lib/stash'
+import { checkAllocations, isActiveProject, mergeAllocations, mergeStashData, STASH_SELECT, type MergeShare } from '@/app/strikk/_lib/stash'
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -12,6 +12,7 @@ const ROW_COLS = 'color_number, color_name, skein_count, leftover_g, note, uncer
 // Slår sammen to rader Maria har sett er samme garn og farge: antall legges sammen, resten
 // av feltene tas fra den som har dem. keepId beholder sin id og sitt miniatyrbilde; removeId
 // sitt miniatyrbilde slettes fra lagring (med mindre keepId manglet et fra før).
+// Prosjektandelene følger med til keepId (mergeAllocations), før removeId slettes.
 export async function POST(req: NextRequest) {
   try {
     const { keep_id, remove_id } = await req.json() as { keep_id?: string; remove_id?: string }
@@ -26,6 +27,22 @@ export async function POST(req: NextRequest) {
     if (!a || !b) return NextResponse.json({ error: 'Fant ikke en av radene' }, { status: 404 })
 
     const merged = mergeStashData(a, b)
+
+    const { data: shareRows, error: shareErr } = await supabaseAdmin.from('strikk_yarn_stash_project')
+      .select('stash_id, project_id, skeins, strikk_project(status)').in('stash_id', [keep_id, remove_id])
+    if (shareErr) return NextResponse.json({ error: shareErr.message }, { status: 500 })
+    const shares = (shareRows ?? []) as unknown as (MergeShare & { stash_id: string; strikk_project: { status: string } | null })[]
+    const of = (id: string) => shares.filter(s => s.stash_id === id)
+    const shareList = mergeAllocations({ skein_count: a.skein_count, shares: of(keep_id) }, { skein_count: b.skein_count, shares: of(remove_id) })
+    if ('error' in shareList) return NextResponse.json({ error: shareList.error }, { status: 400 })
+    const activeIds = new Set(shares.filter(s => isActiveProject(s.strikk_project)).map(s => s.project_id))
+    const check = checkAllocations(merged.skein_count, shareList.filter(s => activeIds.has(s.project_id)))
+    if ('error' in check) return NextResponse.json({ error: check.error }, { status: 400 })
+    if (shareList.length) {
+      const { error: upErr } = await supabaseAdmin.from('strikk_yarn_stash_project')
+        .upsert(shareList.map(s => ({ stash_id: keep_id, project_id: s.project_id, skeins: s.skeins })), { onConflict: 'stash_id,project_id' })
+      if (upErr) return NextResponse.json({ error: `Klarte ikke flytte prosjektene: ${upErr.message}` }, { status: 500 })
+    }
     const nowApproved = a.status === 'godkjent' || b.status === 'godkjent'
     const patch = {
       ...merged,

@@ -15,7 +15,8 @@ const YARNS = new Map([MERINO, SUNDAY, SMART, LERKE, MOHAIR, NOLENGTH, PEER].map
 
 let n = 0
 const row = (yarn_id: string, color_number: string, skein_count: number, over: Partial<MatchStashRow> = {}): MatchStashRow =>
-  ({ id: `row${++n}`, yarn_id, color_number, color_name: null, skein_count, leftover_g: null, status: 'godkjent', project_id: null, ...over })
+  ({ id: `row${++n}`, yarn_id, color_number, color_name: null, skein_count, leftover_g: null, status: 'godkjent', allocations: [], ...over })
+const share = (skeins: number | null, status = 'planned') => ({ skeins, strikk_project: { status } })
 
 const line = (yarn_id: string | null, color_group: number, over: Partial<YarnLineData> = {}): YarnLineData => ({
   yarn_id, yarn_link_uncertain: false, yarn_link_reason: null, color_group, color_label: `Farge ${color_group + 1}`,
@@ -107,7 +108,7 @@ describe('sizes, skeins, leftovers and free yarn', () => {
   })
   it('leaves out yarn set aside for a project, and yarn not approved yet', () => {
     const toy = recipe([], [line('sunday', 0)], [amount(0, 0, 20)])
-    expect(matchRecipe(toy, [row('sunday', '1', 1, { project_id: 'p1' })], YARNS).available).toBe(false)
+    expect(matchRecipe(toy, [row('sunday', '1', 1, { allocations: [share(null)] })], YARNS).available).toBe(false)
     expect(matchRecipe(toy, [row('sunday', '1', 1, { status: 'til_gjennomgang' })], YARNS).available).toBe(false)
   })
   it('lets any of the yarns cover an amount the pattern lets Maria choose between', () => {
@@ -168,16 +169,24 @@ describe('yarn set aside for a project', () => {
   const one = () => recipe(['1 år'], [line('merino', 0)], [amount(0, 0, 150)])
 
   it('counts only the free skeins of a row that is partly set aside', () => {
-    const partly = row('merino', '1', 5, { project_id: 'p', project_skeins: 3 })
+    const partly = row('merino', '1', 5, { allocations: [share(3)] })
     expect(freePart(partly)?.skein_count).toBe(2)
     expect(matchRecipe(one(), [partly], YARNS).groups).toHaveLength(0)
-    const enough = row('merino', '1', 6, { project_id: 'p', project_skeins: 3 })
+    const enough = row('merino', '1', 6, { allocations: [share(3)] })
     expect(matchRecipe(one(), [enough], YARNS).groups).toHaveLength(1)
   })
 
   it('counts nothing of a row set aside as a whole, and all of a free row', () => {
-    expect(freePart(row('merino', '1', 5, { project_id: 'p', project_skeins: null }))).toBeNull()
+    expect(freePart(row('merino', '1', 5, { allocations: [share(null)] }))).toBeNull()
     expect(freePart(row('merino', '1', 5))?.skein_count).toBe(5)
     expect(freePart(row('merino', '1', 5, { status: 'til_gjennomgang' }))).toBeNull()
+  })
+
+  it('takes every project\'s share off one row, and counts done projects\' shares as gone', () => {
+    // 8 skeins of Daisy-like yarn: 1 + 1 + 6 to three projects leaves none.
+    expect(freePart(row('merino', '1', 8, { allocations: [share(1), share(1), share(6, 'in_progress')] }))).toBeNull()
+    expect(freePart(row('merino', '1', 8, { allocations: [share(1), share(2)] }))?.skein_count).toBe(5)
+    // Done: its skeins already left skein_count, so the rest is all free.
+    expect(freePart(row('merino', '1', 4, { allocations: [share(3, 'done')] }))?.skein_count).toBe(4)
   })
 })

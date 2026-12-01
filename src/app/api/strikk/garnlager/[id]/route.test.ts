@@ -1,74 +1,121 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { NextRequest } from 'next/server'
 
-// Simulated Supabase: the row, what was written, and whether migration 029 is run.
-const sim = vi.hoisted(() => ({
-  row: { id: 's1', skein_count: 5 } as Record<string, unknown>,
-  updates: [] as Record<string, unknown>[],
-  has029: true,
-}))
-vi.mock('@supabase/supabase-js', () => ({
-  createClient: () => ({
-    from: () => {
-      let patch: Record<string, unknown> | null = null
-      let select = ''
-      const q = {
-        update: (p: Record<string, unknown>) => { patch = { ...p }; return q },
-        select: (s: string) => { select = s; return q },
-        eq: () => q,
-        maybeSingle: async () => {
-          if (!patch) return { data: sim.row, error: null }
-          if (!sim.has029 && ('project_skeins' in patch || select.includes('project_skeins'))) {
-            return { data: null, error: { code: '42703', message: 'column strikk_yarn_stash.project_skeins does not exist' } }
-          }
-          sim.updates.push(patch)
-          return { data: { ...sim.row, ...patch }, error: null }
-        },
+// In-memory Supabase: tables of rows, eq/in filters, insert/update/delete/upsert, and the
+// embeds these routes read (strikk_project by project_id, strikk_yarn_stash by stash_id).
+const db = vi.hoisted(() => {
+  type Row = Record<string, unknown>
+  const tables: Record<string, Row[]> = {}
+  const EMBED: Record<string, string> = { strikk_project: 'project_id', strikk_yarn_stash: 'stash_id' }
+  const embed = (row: Row, select: string): Row => {
+    const out = { ...row }
+    for (const [t, key] of Object.entries(EMBED)) {
+      if (select.includes(`${t}(`)) out[t] = (tables[t] ?? []).find(r => r.id === row[key]) ?? null
+    }
+    return out
+  }
+  const from = (table: string) => {
+    let op = 'select'
+    let value: unknown = null
+    let conflict: string[] = []
+    let select = ''
+    const filters: ((r: Row) => boolean)[] = []
+    const run = () => {
+      const rows = (tables[table] ??= [])
+      const hit = rows.filter(r => filters.every(f => f(r)))
+      if (op === 'update') hit.forEach(r => Object.assign(r, value))
+      if (op === 'delete') tables[table] = rows.filter(r => !hit.includes(r))
+      if (op === 'insert') rows.push(...(Array.isArray(value) ? value : [value]).map(v => ({ ...v as Row })))
+      if (op === 'upsert') {
+        for (const v of value as Row[]) {
+          const prev = rows.find(r => conflict.every(k => r[k] === v[k]))
+          if (prev) Object.assign(prev, v)
+          else rows.push({ ...v })
+        }
       }
-      return q
-    },
-  }),
-}))
+      return { data: hit.map(r => embed(r, select)), error: null }
+    }
+    const q = {
+      select: (s = '') => { select = s; return q },
+      update: (v: Row) => { op = 'update'; value = v; return q },
+      delete: () => { op = 'delete'; return q },
+      insert: (v: unknown) => { op = 'insert'; value = v; return q },
+      upsert: (v: Row[], o: { onConflict: string }) => { op = 'upsert'; value = v; conflict = o.onConflict.split(','); return q },
+      eq: (c: string, v: unknown) => { filters.push(r => r[c] === v); return q },
+      in: (c: string, vs: unknown[]) => { filters.push(r => vs.includes(r[c])); return q },
+      order: () => q,
+      maybeSingle: async () => ({ data: run().data[0] ?? null, error: null }),
+      single: async () => ({ data: run().data[0] ?? null, error: null }),
+      then: (ok: (v: unknown) => unknown, bad?: (e: unknown) => unknown) => Promise.resolve(run()).then(ok, bad),
+    }
+    return q
+  }
+  return { tables, client: { from, storage: { from: () => ({ remove: async () => ({ error: null }) }) } } }
+})
+vi.mock('@supabase/supabase-js', () => ({ createClient: () => db.client }))
+
+const projects = () => [
+  { id: 'teodor', name: 'Teodor Teddy', status: 'planned' },
+  { id: 'bukken', name: 'Bukken Buster', status: 'planned' },
+  { id: 'minny', name: 'Minny Sweater', status: 'in_progress' },
+  { id: 'leah', name: 'Leahs kjole', status: 'done' },
+]
+const sharesOf = (stash_id: string) => db.tables.strikk_yarn_stash_project
+  .filter(r => r.stash_id === stash_id).map(r => [r.project_id, r.skeins])
 
 const { PATCH } = await import('./route')
 const patch = (body: unknown) => PATCH(
   new NextRequest('https://app.test/api/strikk/garnlager/s1', { method: 'PATCH', body: JSON.stringify(body) }),
   { params: Promise.resolve({ id: 's1' }) } as never,
 )
-const last = () => sim.updates[sim.updates.length - 1]
 
 beforeEach(() => {
-  sim.row = { id: 's1', skein_count: 5 }
-  sim.updates = []
-  sim.has029 = true
+  db.tables.strikk_project = projects()
+  db.tables.strikk_yarn_stash = [{ id: 's1', skein_count: 8, leftover_g: null, uncertain_fields: [], uncertain_reasons: {} }]
+  db.tables.strikk_yarn_stash_project = []
 })
 
-describe('PATCH /api/strikk/garnlager/[id] with skeins for the project', () => {
-  it('sets some of the skeins aside for a project', async () => {
-    expect((await patch({ project_id: 'p1', project_skeins: 3 })).status).toBe(200)
-    expect(last()).toMatchObject({ project_id: 'p1', project_skeins: 3 })
+describe('PATCH /api/strikk/garnlager/[id] with project shares', () => {
+  it('lets one row go to three projects', async () => {
+    const res = await patch({ allocations: [
+      { project_id: 'teodor', skeins: 1 }, { project_id: 'bukken', skeins: 1 }, { project_id: 'minny', skeins: 6 },
+    ] })
+    expect(res.status).toBe(200)
+    expect(sharesOf('s1')).toEqual([['teodor', 1], ['bukken', 1], ['minny', 6]])
   })
 
-  it('treats all of them as the whole row, and clears the count with the project', async () => {
-    await patch({ project_id: 'p1', project_skeins: 5 })
-    expect(last()).toMatchObject({ project_skeins: null })
-    await patch({ project_id: null })
-    expect(last()).toMatchObject({ project_id: null, project_skeins: null })
+  it('stores one share of every skein as the whole row', async () => {
+    await patch({ allocations: [{ project_id: 'teodor', skeins: 8 }] })
+    expect(sharesOf('s1')).toEqual([['teodor', null]])
   })
 
-  it('refuses more skeins than the row has, or none', async () => {
-    expect((await patch({ project_id: 'p1', project_skeins: 6 })).status).toBe(400)
-    expect((await patch({ project_id: 'p1', project_skeins: 0 })).status).toBe(400)
-    expect((await patch({ skein_count: 2, project_skeins: 3 })).status).toBe(400)
-    expect(sim.updates).toHaveLength(0)
+  it('refuses more skeins than the row has, and writes nothing', async () => {
+    const res = await patch({ allocations: [{ project_id: 'teodor', skeins: 5 }, { project_id: 'bukken', skeins: 4 }] })
+    expect(res.status).toBe(400)
+    expect((await res.json()).error).toBe('Prosjektene får 9 nøster, men raden har 8')
+    expect(sharesOf('s1')).toEqual([])
   })
 
-  it('before migration 029: a whole row still works, part of a row says which migration to run', async () => {
-    sim.has029 = false
-    expect((await patch({ project_id: null })).status).toBe(200)
-    expect(last()).toEqual(expect.not.objectContaining({ project_skeins: expect.anything() }))
-    const res = await patch({ project_id: 'p1', project_skeins: 2 })
-    expect(res.status).toBe(409)
-    expect((await res.json()).error).toMatch(/029/)
+  it('refuses a done project', async () => {
+    expect((await patch({ allocations: [{ project_id: 'leah', skeins: 1 }] })).status).toBe(400)
+  })
+
+  it('replaces the active shares and keeps a done project\'s share as history', async () => {
+    db.tables.strikk_yarn_stash_project = [
+      { stash_id: 's1', project_id: 'leah', skeins: 2 },
+      { stash_id: 's1', project_id: 'teodor', skeins: 3 },
+    ]
+    expect((await patch({ allocations: [{ project_id: 'bukken', skeins: 2 }] })).status).toBe(200)
+    expect(sharesOf('s1')).toEqual([['leah', 2], ['bukken', 2]])
+    expect((await patch({ allocations: [] })).status).toBe(200)
+    expect(sharesOf('s1')).toEqual([['leah', 2]])
+  })
+
+  it('refuses fewer skeins in the row than its projects have', async () => {
+    db.tables.strikk_yarn_stash_project = [{ stash_id: 's1', project_id: 'teodor', skeins: 6 }]
+    expect((await patch({ skein_count: 5 })).status).toBe(400)
+    expect(db.tables.strikk_yarn_stash[0].skein_count).toBe(8)
+    expect((await patch({ skein_count: 6 })).status).toBe(200)
+    expect(db.tables.strikk_yarn_stash[0].skein_count).toBe(6)
   })
 })

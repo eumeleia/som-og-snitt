@@ -18,11 +18,18 @@ export interface StashData {
   leftover_g: number | null
   // Parti; migration 028. Missing from rows read before it was run.
   dye_lot?: string | null
-  // Skeins set aside for project_id, the rest being free; null = the whole row. Migration 029.
-  project_skeins?: number | null
   note: string | null
   uncertain_fields: string[]
   uncertain_reasons: Record<string, string>
+}
+
+// One project's share of a row (strikk_yarn_stash_project, migration 035). skeins null is
+// the whole row, a leftover in grams included; such a row has no other active project. A
+// share in a done project is history: its skeins left skein_count when the project was done.
+export interface StashAllocation {
+  project_id: string
+  skeins: number | null
+  strikk_project: StashProjectRef | null
 }
 
 export interface StashRow extends StashData {
@@ -35,37 +42,80 @@ export interface StashRow extends StashData {
   created_at: string
   updated_at: string
   strikk_yarn: StashYarnRef | null
-  project_id: string | null
-  strikk_project: StashProjectRef | null
+  allocations: StashAllocation[]
 }
 
 export const STASH_SELECT =
   'id, yarn_id, color_number, color_name, skein_count, leftover_g, thumbnail_path, source_images, note, ' +
-  'uncertain_fields, uncertain_reasons, status, approved_at, created_at, updated_at, project_id, ' +
-  'strikk_yarn(id, brand, name, discontinued, status), strikk_project(id, name, status)'
+  'uncertain_fields, uncertain_reasons, status, approved_at, created_at, updated_at, ' +
+  'strikk_yarn(id, brand, name, discontinued, status), ' +
+  'allocations:strikk_yarn_stash_project(project_id, skeins, strikk_project(id, name, status))'
 
 // The same with the dye lot (parti), once migration 028 has added the column.
 export const STASH_SELECT_WITH_LOT = STASH_SELECT.replace('note, ', 'note, dye_lot, ')
-// And with the skeins set aside for the project (migration 029).
-export const STASH_SELECT_FULL = STASH_SELECT_WITH_LOT.replace('project_id, ', 'project_id, project_skeins, ')
-// Tried in turn until one works, so the stash still loads before migrations 028/029 are run.
-export const STASH_SELECTS = [STASH_SELECT_FULL, STASH_SELECT_WITH_LOT, STASH_SELECT]
+// Tried in turn until one works, so the stash still loads before migration 028 is run.
+export const STASH_SELECTS = [STASH_SELECT_WITH_LOT, STASH_SELECT]
 
-type SkeinRow = Pick<StashRow, 'skein_count' | 'project_id'> & { project_skeins?: number | null }
+// The least of a share the helpers below need, so «Hva vil du strikke?» can use them too.
+interface ShareLike { skeins: number | null; strikk_project: { status: string } | null }
+type AllocRow = Pick<StashRow, 'skein_count'> & { allocations?: ShareLike[] | null }
 
-// Skeins of a row that belong to its project, and the ones still free.
-export function projectSkeins(row: SkeinRow): number {
-  if (!row.project_id) return 0
-  return row.project_skeins ?? row.skein_count
+export const isActiveProject = (p: { status: string } | null | undefined): boolean =>
+  p?.status === 'planned' || p?.status === 'in_progress'
+
+// Shares in planned and in-progress projects; done ones are history.
+export function activeAllocations<A extends ShareLike>(row: { allocations?: A[] | null }): A[] {
+  return (row.allocations ?? []).filter(a => isActiveProject(a.strikk_project))
 }
-export function freeSkeins(row: SkeinRow): number {
-  return Math.max(0, row.skein_count - projectSkeins(row))
+
+// Skeins a share stands for: its own count, or the whole row.
+export function allocationSkeins(row: Pick<StashRow, 'skein_count'>, a: Pick<StashAllocation, 'skeins'>): number {
+  return a.skeins ?? row.skein_count
+}
+
+// Skeins not set aside for any active project.
+export function freeSkeins(row: AllocRow): number {
+  const active = activeAllocations(row)
+  if (active.some(a => a.skeins === null)) return 0
+  return Math.max(0, row.skein_count - active.reduce((n, a) => n + (a.skeins ?? 0), 0))
 }
 
 // «3 nøster er tilknyttet …» for the ✱ panel and the project.
 export function skeinsText(n: number): string {
   const v = String(n).replace('.', ',')
   return `${v} nøste${n === 1 ? '' : 'r'}`
+}
+
+// Active shares as sent to PATCH /api/strikk/garnlager/[id]: the whole list replaces the
+// row's active shares; done ones are kept.
+export interface AllocationInput { project_id: string; skeins: number | null }
+
+export function parseAllocations(v: unknown): AllocationInput[] | { error: string } {
+  if (!Array.isArray(v)) return { error: 'allocations må være en liste' }
+  const out: AllocationInput[] = []
+  for (const item of v) {
+    const r = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
+    if (typeof r.project_id !== 'string' || !r.project_id) return { error: 'Hver tildeling må ha et prosjekt' }
+    if (r.skeins !== null && (typeof r.skeins !== 'number' || !Number.isFinite(r.skeins))) return { error: 'Nøster må være tall eller null' }
+    out.push({ project_id: r.project_id, skeins: r.skeins as number | null })
+  }
+  return out
+}
+
+// What is wrong with a row's active shares, or null. A single share of every skein is the
+// whole row (null), so it follows the row when skeins are added, as before migration 035.
+export function checkAllocations(total: number, allocs: AllocationInput[]): { allocs: AllocationInput[] } | { error: string } {
+  const ids = new Set<string>()
+  for (const a of allocs) {
+    if (ids.has(a.project_id)) return { error: 'Samme prosjekt står to ganger' }
+    ids.add(a.project_id)
+    if (a.skeins !== null && a.skeins <= 0) return { error: 'Antall nøster til et prosjekt må være mer enn 0' }
+  }
+  if (allocs.length > 1 && allocs.some(a => a.skeins === null)) return { error: 'Hele raden kan bare tildeles ett prosjekt' }
+  const sum = allocs.reduce((n, a) => n + (a.skeins ?? 0), 0)
+  if (sum > total) return { error: `Prosjektene får ${String(sum).replace('.', ',')} nøster, men raden har ${String(total).replace('.', ',')}` }
+  if (allocs.length === 1 && allocs[0].skeins !== null && allocs[0].skeins >= total) return { allocs: [{ ...allocs[0], skeins: null }] }
+  return { allocs }
 }
 
 // PostgREST's code for a column that does not exist (yet).
@@ -111,14 +161,20 @@ export const LAGER_STATUSES = ['ledig', 'planlagt', 'brukes'] as const
 export type LagerStatus = typeof LAGER_STATUSES[number]
 export const LAGER_STATUS_LABEL: Record<LagerStatus, string> = { ledig: 'Ledig', planlagt: 'Planlagt', brukes: 'Brukes' }
 
-// Lagerets eget statusfilter (ledig/planlagt/brukes), ut fra prosjektet garnet er tildelt —
-// null for et garn tildelt et «ferdig» prosjekt: det er brukt opp og vises ikke i lageret
-// (restegarn Maria oppgir ved fullføring kommer tilbake som sin egen, nye rad).
-export function stashStatus(row: Pick<StashRow, 'strikk_project'>): LagerStatus | null {
-  if (!row.strikk_project) return 'ledig'
-  if (row.strikk_project.status === 'planned') return 'planlagt'
-  if (row.strikk_project.status === 'in_progress') return 'brukes'
-  return null
+// The Lager status filter (ledig/planlagt/brukes): every part the row has. Free skeins are
+// ledig, a planned project's share planlagt, an in-progress one's brukes. A row with only
+// done shares and nothing left is used up and shown nowhere (an empty list).
+export function stashStatuses(row: AllocRow & Pick<StashRow, 'leftover_g'>): LagerStatus[] {
+  const active = activeAllocations(row)
+  if (active.length === 0) {
+    const usedUp = (row.allocations ?? []).length > 0 && row.skein_count <= 0 && !(row.leftover_g && row.leftover_g > 0)
+    return usedUp ? [] : ['ledig']
+  }
+  const out: LagerStatus[] = []
+  if (freeSkeins(row) > 0) out.push('ledig')
+  if (active.some(a => a.strikk_project?.status === 'planned')) out.push('planlagt')
+  if (active.some(a => a.strikk_project?.status === 'in_progress')) out.push('brukes')
+  return out
 }
 
 export const THUMBNAIL_PREFIX = 'garnlager/'
@@ -202,6 +258,28 @@ export function normalizeFinding(input: unknown): Finding {
     uncertain_fields: [...m.keys()],
     uncertain_reasons: Object.fromEntries([...m].filter(([, why]) => why)),
   }
+}
+
+// ── Merging two rows: their project shares ──────────────────────────────────────────
+
+export interface MergeShare { project_id: string; skeins: number | null }
+
+// The shares of two rows that become one. A whole-row share turns into the skeins of its
+// own row, so it keeps meaning the same yarn; two shares in one project are added up. Only
+// a leftover-only row (0 skeins) has nothing to turn into and stays whole, which is refused
+// next to another project by checkAllocations.
+export function mergeAllocations(a: { skein_count: number; shares: MergeShare[] }, b: { skein_count: number; shares: MergeShare[] }): MergeShare[] | { error: string } {
+  const out = new Map<string, MergeShare>()
+  for (const side of [a, b]) {
+    for (const s of side.shares) {
+      const skeins = s.skeins ?? (side.skein_count > 0 ? side.skein_count : null)
+      const prev = out.get(s.project_id)
+      if (!prev) { out.set(s.project_id, { project_id: s.project_id, skeins }); continue }
+      if (prev.skeins === null || skeins === null) return { error: 'Begge radene er tildelt samme prosjekt som rest; fjern den ene tildelingen først' }
+      prev.skeins += skeins
+    }
+  }
+  return [...out.values()]
 }
 
 // ── Merging two rows in the review queue (Maria confirms they are the same garn + farge) ──

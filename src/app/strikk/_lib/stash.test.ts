@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { FINDING_SCHEMA, freeSkeins, mergeStashData, normalizeFinding, projectSkeins, skeinsText, stashStatus, stashThumbnailUrl } from './stash'
+import { FINDING_SCHEMA, checkAllocations, freeSkeins, mergeAllocations, mergeStashData, normalizeFinding, parseAllocations, skeinsText, stashStatuses, stashThumbnailUrl } from './stash'
 import { schemaErrors } from './extraction'
 
 describe('normalizeFinding', () => {
@@ -49,18 +49,25 @@ describe('mergeStashData', () => {
   })
 })
 
-describe('stashStatus', () => {
+const share = (skeins: number | null, status = 'planned', project_id = 'p') =>
+  ({ project_id, skeins, strikk_project: { id: project_id, name: 'Genser', status } })
+
+describe('stashStatuses', () => {
   it('is ledig when not tied to any project', () => {
-    expect(stashStatus({ strikk_project: null })).toBe('ledig')
+    expect(stashStatuses({ skein_count: 3, leftover_g: null, allocations: [] })).toEqual(['ledig'])
   })
-  it('is planlagt while the project is still planned', () => {
-    expect(stashStatus({ strikk_project: { id: '1', name: 'Genser', status: 'planned' } })).toBe('planlagt')
+  it('is planlagt or brukes for the whole row', () => {
+    expect(stashStatuses({ skein_count: 3, leftover_g: null, allocations: [share(null)] })).toEqual(['planlagt'])
+    expect(stashStatuses({ skein_count: 3, leftover_g: null, allocations: [share(null, 'in_progress')] })).toEqual(['brukes'])
   })
-  it('is brukes while the project is in progress', () => {
-    expect(stashStatus({ strikk_project: { id: '1', name: 'Genser', status: 'in_progress' } })).toBe('brukes')
+  it('has every part of a row split between projects and free skeins', () => {
+    const row = { skein_count: 8, leftover_g: null, allocations: [share(1, 'planned', 'a'), share(2, 'in_progress', 'b')] }
+    expect(stashStatuses(row)).toEqual(['ledig', 'planlagt', 'brukes'])
+    expect(stashStatuses({ ...row, allocations: [share(1, 'planned', 'a'), share(1, 'planned', 'b'), share(6, 'planned', 'c')] })).toEqual(['planlagt'])
   })
-  it('is null (hidden) once the project is done', () => {
-    expect(stashStatus({ strikk_project: { id: '1', name: 'Genser', status: 'done' } })).toBeNull()
+  it('hides a row used up by done projects, and shows what a done project left', () => {
+    expect(stashStatuses({ skein_count: 0, leftover_g: null, allocations: [share(null, 'done')] })).toEqual([])
+    expect(stashStatuses({ skein_count: 2, leftover_g: null, allocations: [share(3, 'done')] })).toEqual(['ledig'])
   })
 })
 
@@ -74,14 +81,67 @@ describe('stashThumbnailUrl', () => {
   })
 })
 
-describe('skeins set aside for a project', () => {
-  it('splits a row into project skeins and free skeins without dividing it', () => {
-    expect(projectSkeins({ skein_count: 5, project_id: 'p', project_skeins: 3 })).toBe(3)
-    expect(freeSkeins({ skein_count: 5, project_id: 'p', project_skeins: 3 })).toBe(2)
-    expect(projectSkeins({ skein_count: 5, project_id: 'p', project_skeins: null })).toBe(5)
-    expect(freeSkeins({ skein_count: 5, project_id: 'p', project_skeins: null })).toBe(0)
-    expect(freeSkeins({ skein_count: 5, project_id: null })).toBe(5)
+describe('skeins set aside for projects', () => {
+  it('leaves free what no active project has', () => {
+    expect(freeSkeins({ skein_count: 5, allocations: [share(3)] })).toBe(2)
+    expect(freeSkeins({ skein_count: 8, allocations: [share(1, 'planned', 'a'), share(1, 'planned', 'b'), share(6, 'in_progress', 'c')] })).toBe(0)
+    expect(freeSkeins({ skein_count: 5, allocations: [share(null)] })).toBe(0)
+    expect(freeSkeins({ skein_count: 5, allocations: [share(3, 'done')] })).toBe(5)
+    expect(freeSkeins({ skein_count: 5, allocations: [] })).toBe(5)
     expect(skeinsText(1)).toBe('1 nøste')
     expect(skeinsText(2.5)).toBe('2,5 nøster')
+  })
+})
+
+describe('parseAllocations', () => {
+  it('reads a list of shares', () => {
+    expect(parseAllocations([{ project_id: 'a', skeins: 2 }, { project_id: 'b', skeins: null }]))
+      .toEqual([{ project_id: 'a', skeins: 2 }, { project_id: 'b', skeins: null }])
+  })
+  it('refuses what is not a list of shares', () => {
+    expect(parseAllocations('a')).toHaveProperty('error')
+    expect(parseAllocations([{ skeins: 2 }])).toHaveProperty('error')
+    expect(parseAllocations([{ project_id: 'a', skeins: '2' }])).toHaveProperty('error')
+  })
+})
+
+describe('checkAllocations', () => {
+  it('lets several projects share a row up to its skeins', () => {
+    const allocs = [{ project_id: 'a', skeins: 1 }, { project_id: 'b', skeins: 1 }, { project_id: 'c', skeins: 6 }]
+    expect(checkAllocations(8, allocs)).toEqual({ allocs })
+    expect(checkAllocations(7, allocs)).toEqual({ error: 'Prosjektene får 8 nøster, men raden har 7' })
+  })
+  it('makes one share of every skein the whole row', () => {
+    expect(checkAllocations(3, [{ project_id: 'a', skeins: 3 }])).toEqual({ allocs: [{ project_id: 'a', skeins: null }] })
+  })
+  it('refuses a whole row next to another project, a project twice, and zero skeins', () => {
+    expect(checkAllocations(8, [{ project_id: 'a', skeins: null }, { project_id: 'b', skeins: 1 }])).toHaveProperty('error')
+    expect(checkAllocations(8, [{ project_id: 'a', skeins: 1 }, { project_id: 'a', skeins: 1 }])).toHaveProperty('error')
+    expect(checkAllocations(8, [{ project_id: 'a', skeins: 0 }])).toHaveProperty('error')
+  })
+  it('accepts no shares at all', () => {
+    expect(checkAllocations(0, [])).toEqual({ allocs: [] })
+  })
+})
+
+describe('mergeAllocations', () => {
+  it('keeps every project when the split Daisy rows become one', () => {
+    const merged = mergeAllocations(
+      { skein_count: 1, shares: [{ project_id: 'teodor', skeins: null }] },
+      { skein_count: 6, shares: [{ project_id: 'minny', skeins: null }] },
+    )
+    expect(merged).toEqual([{ project_id: 'teodor', skeins: 1 }, { project_id: 'minny', skeins: 6 }])
+  })
+  it('adds up two shares in the same project', () => {
+    expect(mergeAllocations(
+      { skein_count: 5, shares: [{ project_id: 'a', skeins: 2 }] },
+      { skein_count: 3, shares: [{ project_id: 'a', skeins: null }] },
+    )).toEqual([{ project_id: 'a', skeins: 5 }])
+  })
+  it('refuses two leftover-only rows in the same project', () => {
+    expect(mergeAllocations(
+      { skein_count: 0, shares: [{ project_id: 'a', skeins: null }] },
+      { skein_count: 0, shares: [{ project_id: 'a', skeins: null }] },
+    )).toHaveProperty('error')
   })
 })

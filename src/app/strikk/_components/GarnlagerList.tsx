@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
-import { LAGER_STATUS_LABEL, LAGER_STATUSES, dyeLotOf, freeSkeins, projectSkeins, skeinsText, stashStatus, stashThumbnailUrl, type LagerStatus, type StashRow } from '../_lib/stash'
+import { LAGER_STATUS_LABEL, LAGER_STATUSES, activeAllocations, allocationSkeins, dyeLotOf, freeSkeins, skeinsText, stashStatuses, stashThumbnailUrl, type LagerStatus, type StashRow } from '../_lib/stash'
 import { fetchStash } from '../_lib/stash-client'
 import { EXTRACTION_SELECT, storedToExtraction, type StoredRecipe } from '../_lib/extraction'
 import { STATUS_LABEL, type ProjectStatus } from '../_lib/projects'
@@ -114,8 +114,8 @@ export default function GarnlagerList() {
   }, [])
 
   // Alt godkjent garn, uansett status (ledig/planlagt/brukes) — Lager-fanen filtrerer selv.
-  // Tildelt et «ferdig» prosjekt (stashStatus null) er brukt opp og vises aldri.
-  const approved = useMemo(() => (rows ?? []).filter(r => r.status === 'godkjent' && stashStatus(r) !== null), [rows])
+  // En rad som bare har andeler i ferdige prosjekter og ingenting igjen, er brukt opp og vises aldri.
+  const approved = useMemo(() => (rows ?? []).filter(r => r.status === 'godkjent' && stashStatuses(r).length > 0), [rows])
   const pending = useMemo(() => (rows ?? []).filter(r => r.status === 'til_gjennomgang'), [rows])
   const yarnById = useMemo(() => new Map(yarns.map(y => [y.id, y])), [yarns])
 
@@ -200,8 +200,9 @@ export default function GarnlagerList() {
     })
   }
 
-  async function assignProject(row: StashRow, projectId: string | null) {
-    await withBusy(row.id, async () => updateLocal(row.id, await patchRow(row.id, { project_id: projectId })))
+  // Fjerner raden fra alle planlagte og pågående prosjekter; ferdige er historikk.
+  async function clearShares(row: StashRow) {
+    await withBusy(row.id, async () => updateLocal(row.id, await patchRow(row.id, { allocations: [] })))
   }
 
   async function changeThumbnail(row: StashRow, file: File) {
@@ -219,8 +220,8 @@ export default function GarnlagerList() {
     setYarns(ys => [...ys, yarn])
   }
 
-  // Lager et prosjekt fra oppskriften og tildeler garnet som ga treffet med én gang — garn
-  // som allerede er tildelt et annet prosjekt, rører den ikke.
+  // Lager et prosjekt fra oppskriften og tildeler garnet som ga treffet med én gang: de ledige
+  // nøstene, eller hele raden når ingen andre prosjekter har en del av den.
   async function planProject(match: RecipeMatch) {
     await withBusy(match.id, async () => {
       const res = await fetch('/api/strikk/projects', {
@@ -230,8 +231,11 @@ export default function GarnlagerList() {
       if (!res.ok) throw new Error(project.error ?? 'Klarte ikke lage prosjektet')
       // The rows of the first combination: the pattern's own yarn, in the most sizes.
       const ids = new Set(match.groups[0]?.rowIds ?? [])
-      const toAssign = approved.filter(r => ids.has(r.id) && !r.project_id)
-      await Promise.all(toAssign.map(r => patchRow(r.id, { project_id: project.id })))
+      const toAssign = approved.filter(r => ids.has(r.id) && (activeAllocations(r).length === 0 || freeSkeins(r) > 0))
+      await Promise.all(toAssign.map(r => {
+        const others = activeAllocations(r).map(a => ({ project_id: a.project_id, skeins: a.skeins }))
+        return patchRow(r.id, { allocations: [...others, { project_id: project.id, skeins: others.length ? freeSkeins(r) : null }] })
+      }))
       router.push(`/strikk/prosjekt/${project.id}`)
     })
   }
@@ -265,8 +269,7 @@ export default function GarnlagerList() {
   const qWords = search.trim().toLowerCase().split(' ').filter(Boolean)
   const visibleApproved = approved.filter(row => {
     const y = row.yarn_id ? yarnById.get(row.yarn_id) : undefined
-    const st = stashStatus(row)
-    if (!st || !statusFilter.has(st)) return false
+    if (!stashStatuses(row).some(st => statusFilter.has(st))) return false
     if (onlyLeftover && !(row.leftover_g && row.leftover_g > 0)) return false
     if (onlyFavorite && !y?.favorite) return false
     if (fiberFilter && mainFibre(y?.fibers ?? []) !== fiberFilter) return false
@@ -300,7 +303,7 @@ export default function GarnlagerList() {
     row, busy: busy.has(row.id), error: errors[row.id], assignedOpen: assignedOpen === row.id,
     confirmingDelete: confirmingDelete === row.id, yarn: row.yarn_id ? yarnById.get(row.yarn_id) : undefined,
     onToggleAssigned: () => setAssignedOpen(o => (o === row.id ? null : row.id)),
-    onUnassign: () => void assignProject(row, null).then(() => setAssignedOpen(null)),
+    onUnassign: () => void clearShares(row).then(() => setAssignedOpen(null)),
     onUnapprove: () => void unapprove(row), onRequestDelete: () => setConfirmingDelete(row.id),
     onCancelDelete: () => setConfirmingDelete(null), onDelete: () => void remove(row),
     onThumbnail: (f: File) => void changeThumbnail(row, f), onYarnUpdated,
@@ -545,6 +548,9 @@ function StashListRow({ row, busy, error, assignedOpen, confirmingDelete, yarn, 
   const colourText = ([row.color_number, row.color_name].filter(Boolean).join(' · ') || 'Ukjent farge') + (lot ? ` · parti ${lot}` : '')
   const text = showYarn ? `${yarnLabel(row.strikk_yarn)} — ${colourText}` : colourText
   const notLookedUp = (yarn?.status ?? row.strikk_yarn?.status) === 'draft'
+  const shares = activeAllocations(row)
+  const assigned = shares.length > 0
+  const sharesLabel = shares.map(a => a.strikk_project?.name ?? 'et prosjekt').join(', ')
   return (
     <li className="flex flex-col gap-1 py-1">
       <div className="flex items-center gap-2 text-sm text-stone-600">
@@ -552,9 +558,9 @@ function StashListRow({ row, busy, error, assignedOpen, confirmingDelete, yarn, 
         {/* The whole colour label is the tap target, not just the ✱: a phone can hit it, and
             a miss does not land on the thumbnail beside it. It opens the project and editing. */}
         <button onClick={() => { onToggleAssigned(); setEditing(false) }} aria-expanded={assignedOpen}
-          aria-label={row.project_id ? `${colourText}, tildelt ${row.strikk_project?.name ?? 'et prosjekt'}. Vis` : `${colourText}. Endre`}
-          className={`flex-1 min-w-0 min-h-11 -my-2 py-2 text-left truncate rounded-md ${row.project_id ? 'hover:bg-amber-50' : 'hover:bg-stone-50'}`}>
-          {row.project_id && <span className="text-amber-600 mr-1 font-medium">✱</span>}
+          aria-label={assigned ? `${colourText}, tildelt ${sharesLabel}. Vis` : `${colourText}. Endre`}
+          className={`flex-1 min-w-0 min-h-11 -my-2 py-2 text-left truncate rounded-md ${assigned ? 'hover:bg-amber-50' : 'hover:bg-stone-50'}`}>
+          {assigned && <span className="text-amber-600 mr-1 font-medium">✱</span>}
           {text}
         </button>
         {notLookedUp && (
@@ -580,23 +586,29 @@ function StashListRow({ row, busy, error, assignedOpen, confirmingDelete, yarn, 
           <button onClick={onRequestDelete} title="Slett" className="text-xs text-stone-300 hover:text-red-500">✕</button>
         )}
       </div>
-      {assignedOpen && row.project_id && !editing && (
-        <div data-assigned-panel className="ml-11 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-stone-700 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span>
-            {row.project_skeins != null ? skeinsText(projectSkeins(row)) : 'Hele raden'}{' '}
-            er tilknyttet{' '}
-            <span className="font-medium">{row.strikk_project?.name || 'et prosjekt'}</span>
-            {row.strikk_project && STATUS_LABEL[row.strikk_project.status as ProjectStatus] && ` (${STATUS_LABEL[row.strikk_project.status as ProjectStatus].toLowerCase()})`}
-            {row.project_skeins != null && ` · ${skeinsText(freeSkeins(row))} ${freeSkeins(row) === 1 ? 'ledig' : 'ledige'}`}
-          </span>
-          <a href={`/strikk/prosjekt/${row.project_id}`} className="text-[#2E5339] underline">Åpne prosjektet</a>
-          <button onClick={() => setEditing(true)} className="text-stone-600 underline">Endre</button>
-          <button disabled={busy} onClick={onUnassign} className="text-stone-600 underline disabled:opacity-50">Fjern tildeling</button>
+      {assignedOpen && assigned && !editing && (
+        <div data-assigned-panel className="ml-11 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-stone-700 flex flex-col gap-1">
+          <ul className="flex flex-col gap-0.5">
+            {shares.map(a => (
+              <li key={a.project_id}>
+                {a.skeins === null ? 'Hele raden' : skeinsText(allocationSkeins(row, a))} til{' '}
+                <a href={`/strikk/prosjekt/${a.project_id}`} className="font-medium text-[#2E5339] underline">{a.strikk_project?.name || 'et prosjekt'}</a>
+                {a.strikk_project && STATUS_LABEL[a.strikk_project.status as ProjectStatus] && ` (${STATUS_LABEL[a.strikk_project.status as ProjectStatus].toLowerCase()})`}
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {shares.every(a => a.skeins !== null) && <span>{skeinsText(freeSkeins(row))} {freeSkeins(row) === 1 ? 'ledig' : 'ledige'}</span>}
+            <button onClick={() => setEditing(true)} className="text-stone-600 underline">Endre</button>
+            <button disabled={busy} onClick={onUnassign} className="text-stone-600 underline disabled:opacity-50">
+              {shares.length > 1 ? 'Fjern alle tildelinger' : 'Fjern tildeling'}
+            </button>
+          </div>
         </div>
       )}
-      {((assignedOpen && !row.project_id) || editing) && (
+      {((assignedOpen && !assigned) || editing) && (
         <div className="ml-11">
-          <StashRowEditor row={row} onClose={() => { setEditing(false); if (!row.project_id) onToggleAssigned() }}
+          <StashRowEditor row={row} onClose={() => { setEditing(false); if (!assigned) onToggleAssigned() }}
             onSaved={saved => { setEditing(false); onSaved(saved) }} />
         </div>
       )}

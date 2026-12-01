@@ -16,6 +16,7 @@
 // - Rows of the same yarn and colour number are one colour.
 import { amountForCalc, type ExtractionData } from './extraction'
 import { amountForLine } from './project-amounts'
+import { activeAllocations, freeSkeins } from './stash'
 import { formatFibers, mainFibre, type Fiber } from './yarns'
 
 export interface MatchYarn {
@@ -37,9 +38,8 @@ export interface MatchStashRow {
   skein_count: number
   leftover_g: number | null
   status: string
-  project_id: string | null
-  // Skeins set aside for project_id; null = the whole row (migration 029).
-  project_skeins?: number | null
+  // Shares in projects (migration 035); null skeins = the whole row.
+  allocations?: { skeins: number | null; strikk_project: { status: string } | null }[] | null
 }
 
 export interface MatchRecipe {
@@ -102,13 +102,14 @@ export function rowMetres(row: Pick<MatchStashRow, 'skein_count' | 'leftover_g'>
   return skeins * m + (left > 0 ? (left / w!) * m : 0)
 }
 
-// The part of a row not set aside for a project: all of it, the skeins left over when only
-// some are set aside, or nothing when the whole row belongs to a project.
+// The part of a row not set aside for a planned or in-progress project: all of it, the
+// skeins left over when only some are set aside, or nothing when the whole row is.
 export function freePart<R extends MatchStashRow>(row: R): R | null {
   if (row.status !== 'godkjent') return null
-  if (!row.project_id) return row
-  if (row.project_skeins === null || row.project_skeins === undefined) return null
-  const skeins = Math.max(0, (num(row.skein_count) ?? 0) - (num(row.project_skeins) ?? 0))
+  const active = activeAllocations(row)
+  if (active.length === 0) return row
+  if (active.some(a => a.skeins === null)) return null
+  const skeins = freeSkeins({ ...row, skein_count: num(row.skein_count) ?? 0 })
   if (skeins <= 0 && !(num(row.leftover_g) ?? 0)) return null
   return { ...row, skein_count: skeins }
 }
