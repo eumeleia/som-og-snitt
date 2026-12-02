@@ -1,7 +1,7 @@
 // Garn → oppskrifter: hvilke oppskrifter et garn kan brukes til, og hvorfor. Brukt både av
 // «Alternativ» i Garnlager og av garnfilteret i Oppskrifter, så de gir samme treff.
 // Pure, testes uten database.
-import { rankAlternatives, suggestable, type AltMember, type AltSource, type Alternative, type GaugeQuery, type RawCombo, type RawSwatch } from './yarn-alternatives'
+import { rankAlternatives, suggestable, WEIGHT_STEP, type AltMember, type AltSource, type Alternative, type GaugeQuery, type RawCombo, type RawSwatch } from './yarn-alternatives'
 import { fibreFamily, formatFibers, formatRange, mainFibre, plasticPercent, type YarnRow } from './yarns'
 import { compareFabric, type FabricComparison } from './fabric'
 
@@ -38,20 +38,30 @@ export interface YarnContext {
   swatches: RawSwatch[]
 }
 
-// Highest trust first.
-export const HIT_SOURCES = ['recommended', 'pattern', 'own_swatch', 'skaberglaede', 'drops', 'yarn_info', 'same_gauge'] as const
+// Highest trust first; thread_swap last, since it never matches the colour's own gauge.
+export const HIT_SOURCES = ['recommended', 'pattern', 'own_swatch', 'skaberglaede', 'drops', 'yarn_info', 'same_gauge', 'thread_swap'] as const
 export type HitSource = typeof HIT_SOURCES[number]
-export type HitGroup = 'recommended' | 'pattern' | 'alternatives'
+export type HitGroup = 'recommended' | 'pattern' | 'alternatives' | 'threadSwap'
 export const HIT_GROUP: Record<HitSource, HitGroup> = {
   recommended: 'recommended', pattern: 'pattern',
   own_swatch: 'alternatives', skaberglaede: 'alternatives', drops: 'alternatives', yarn_info: 'alternatives', same_gauge: 'alternatives',
+  thread_swap: 'threadSwap',
 }
 export const HIT_GROUP_LABEL: Record<HitGroup, string> = {
-  recommended: 'Originalgarn', pattern: 'Oppskriftens eget alternativ', alternatives: 'Forslag fra appen',
+  recommended: 'Originalgarn', pattern: 'Oppskriftens eget alternativ', alternatives: 'Forslag fra appen', threadSwap: 'Trådbytte',
 }
 export const HIT_SOURCE_LABEL: Record<HitSource, string> = {
   recommended: 'Oppskriftens garn', pattern: 'Oppskriftens eget alternativ', own_swatch: 'Egen strikkeprøve',
   skaberglaede: 'Skaberglæde', drops: 'DROPS', yarn_info: 'Garnets opplysninger', same_gauge: 'Samme strikkefasthet og hovedfiber',
+  thread_swap: 'Trådbytte',
+}
+
+// For a thread_swap hit: which threads of the colour change (and to what, and why), which
+// keep their original yarn, and what the swap does to the fabric.
+export interface ThreadSwapHit {
+  changed: { from: YarnRow; to: YarnRow; source: AltSource }[]
+  unchanged: YarnRow[]
+  fabric: FabricComparison
 }
 
 export interface RecipeHit {
@@ -63,6 +73,8 @@ export interface RecipeHit {
   heldTogether: boolean
   // Other yarns the combination needs, for a combination hit.
   with: string[]
+  // Only for source 'thread_swap'.
+  swap?: ThreadSwapHit
 }
 
 export interface RecipeForYarn<R extends YarnRecipe = YarnRecipe> {
@@ -110,6 +122,68 @@ function groupFibre(lines: RecipeYarnLine[], catalogue: Map<string, YarnRow>): s
   return main.fiber ? fibreFamily(main.fiber) : null
 }
 
+// Matches 1 or 2 given yarns against a colour's threads for a thread-swap hit: each given
+// yarn is either one of the colour's own threads (kept, not a swap) or a threadCandidates()
+// match for a different thread, and two given yarns never claim the same thread. Null when
+// the colour has fewer than two resolvable threads, no match exists, or every given yarn is
+// already one of the colour's own (then it is the exact-match hit, not a swap).
+function matchThreadSwap(givenYarnIds: string[], lines: RecipeYarnLine[], catalogue: Map<string, YarnRow>): ThreadSwapHit | null {
+  if (lines.length < 2) return null
+  const origYarns = lines.map(l => (l.yarn_id ? catalogue.get(l.yarn_id) : undefined))
+  if (origYarns.some(y => !y)) return null
+  const orig = origYarns as YarnRow[]
+  const origMembers: AltMember[] = orig.map((y, i) => ({ yarn: y, strands: lines[i].strands ?? 1 }))
+  const inOriginal = new Set(orig.map(y => y.id))
+  const catArray = [...catalogue.values()]
+  const candidatesByIndex = origMembers.map(m => threadCandidates({ thread: m, catalogue: catArray, excludeIds: inOriginal }))
+
+  function assign(remaining: string[], used: Set<number>, chosen: Map<number, { yarn: YarnRow; source: AltSource }>): boolean {
+    if (!remaining.length) return true
+    const [yarnId, ...rest] = remaining
+    const ownIndex = orig.findIndex((y, i) => y.id === yarnId && !used.has(i))
+    if (ownIndex >= 0 && assign(rest, new Set(used).add(ownIndex), chosen)) return true
+    for (let i = 0; i < orig.length; i++) {
+      if (used.has(i)) continue
+      const cand = candidatesByIndex[i].find(c => c.yarn.id === yarnId)
+      if (!cand) continue
+      chosen.set(i, cand)
+      if (assign(rest, new Set(used).add(i), chosen)) return true
+      chosen.delete(i)
+    }
+    return false
+  }
+  const chosen = new Map<number, { yarn: YarnRow; source: AltSource }>()
+  if (!assign(givenYarnIds, new Set(), chosen) || chosen.size === 0) return null
+
+  const changed = [...chosen.entries()].map(([index, c]) => ({ from: orig[index], to: c.yarn, source: c.source }))
+  const changedIdx = new Set(chosen.keys())
+  const unchanged = orig.filter((_, i) => !changedIdx.has(i))
+  const newMembers = origMembers.map((m, i) => (changedIdx.has(i) ? { yarn: chosen.get(i)!.yarn, strands: m.strands } : m))
+  return { changed, unchanged, fabric: compareFabric(origMembers, newMembers) }
+}
+
+// Nearest the original first, as threadSwaps() sorts its list: no fabric notes before notes,
+// then the smallest weight difference (5 % steps), then most of the new colour on the stash,
+// then least plastic.
+function swapRank(swap: ThreadSwapHit, owned: Map<string, number>): [number, number, number, number] {
+  const notes = swap.fabric.notes.length > 0 ? 1 : 0
+  const weight = swap.fabric.weightRatio === null ? Infinity : Math.round(Math.abs(swap.fabric.weightRatio - 1) / WEIGHT_STEP)
+  const yarns = [...swap.changed.map(c => c.to), ...swap.unchanged]
+  const ownedCount = yarns.filter(y => (owned.get(y.id) ?? 0) > 0).length
+  const plastic = Math.max(0, ...yarns.map(y => plasticPercent(y.fibers) ?? 0))
+  return [notes, weight, -ownedCount, plastic]
+}
+function swapCompare(a: RecipeHit, b: RecipeHit, owned: Map<string, number>): number {
+  if (!a.swap || !b.swap) return 0
+  const ra = swapRank(a.swap, owned), rb = swapRank(b.swap, owned)
+  return ra[0] - rb[0] || ra[1] - rb[1] || ra[2] - rb[2] || ra[3] - rb[3]
+}
+const sortHits = <R extends YarnRecipe>(out: RecipeForYarn<R>[], owned: Map<string, number>): RecipeForYarn<R>[] =>
+  out.sort((a, b) =>
+    HIT_SOURCES.indexOf(a.best.source) - HIT_SOURCES.indexOf(b.best.source) ||
+    (a.best.source === 'thread_swap' ? swapCompare(a.best, b.best, owned) : 0) ||
+    a.recipe.title.localeCompare(b.recipe.title, 'nb', { sensitivity: 'base' }))
+
 export function recipeHitsForYarn(r: YarnRecipe, yarnId: string, ctx: YarnContext): RecipeHit[] {
   if (r.is_collection) return []
   const yarn = ctx.catalogue.get(yarnId)
@@ -132,6 +206,9 @@ export function recipeHitsForYarn(r: YarnRecipe, yarnId: string, ctx: YarnContex
     const named = r.strikk_yarn_alternative.some(a => a.source === 'pattern' && a.yarn_id === yarnId &&
       (a.yarn_line_id ? ids.has(a.yarn_line_id) : a.color_group === null || a.color_group === group))
     if (named) hits.push({ ...base, source: 'pattern' })
+
+    const swap = matchThreadSwap([yarnId], lines, ctx.catalogue)
+    if (swap) hits.push({ ...base, source: 'thread_swap', swap })
 
     if (gauge === null) continue
     const close = (g: number | null) => g !== null && Math.abs(g - gauge) <= GAUGE_TOLERANCE
@@ -161,15 +238,13 @@ export function recipeHitsForYarn(r: YarnRecipe, yarnId: string, ctx: YarnContex
 }
 
 // Every recipe the yarn can be used for, the most trusted first.
-export function recipesForYarn<R extends YarnRecipe>(recipes: R[], yarnId: string, ctx: YarnContext): RecipeForYarn<R>[] {
+export function recipesForYarn<R extends YarnRecipe>(recipes: R[], yarnId: string, ctx: YarnContext, owned: Map<string, number> = new Map()): RecipeForYarn<R>[] {
   const out: RecipeForYarn<R>[] = []
   for (const recipe of recipes) {
     const hits = recipeHitsForYarn(recipe, yarnId, ctx)
     if (hits.length) out.push({ recipe, hits, best: hits[0] })
   }
-  return out.sort((a, b) =>
-    HIT_SOURCES.indexOf(a.best.source) - HIT_SOURCES.indexOf(b.best.source) ||
-    a.recipe.title.localeCompare(b.recipe.title, 'nb', { sensitivity: 'base' }))
+  return sortHits(out, owned)
 }
 
 // ── Pairs: a main yarn and a carry-along yarn ───────────────────────────────────────
@@ -230,7 +305,7 @@ function matchesLines(members: PairMember[], lines: RecipeYarnLine[], alts: Reci
 // Recipes a pair (tråd 1 + tråd 2) can be used for: a colour knitted with exactly these yarns,
 // a colour the pattern lets them replace, or — when the pair's gauge is known — any colour
 // within one stitch per 10 cm with tråd 1's main fibre.
-export function recipesForPair<R extends YarnRecipe>(recipes: R[], members: PairMember[], ctx: YarnContext, gauge: SourcedGauge | null): RecipeForYarn<R>[] {
+export function recipesForPair<R extends YarnRecipe>(recipes: R[], members: PairMember[], ctx: YarnContext, gauge: SourcedGauge | null, owned: Map<string, number> = new Map()): RecipeForYarn<R>[] {
   const yarns = members.map(m => ctx.catalogue.get(m.yarnId))
   if (members.length < 2 || yarns.some(y => !y)) return []
   const usable = yarns.every(y => suggestable(y!))
@@ -251,15 +326,15 @@ export function recipesForPair<R extends YarnRecipe>(recipes: R[], members: Pair
       if (gauge && recipeGauge !== null && Math.abs(gauge.value - recipeGauge) <= GAUGE_TOLERANCE && fibre === groupFibre(lines, ctx.catalogue)) {
         hits.push({ ...base, source: gauge.source })
       }
+      const swap = matchThreadSwap(members.map(m => m.yarnId), lines, ctx.catalogue)
+      if (swap) hits.push({ ...base, source: 'thread_swap', swap })
     }
     if (hits.length) {
       hits.sort((a, b) => HIT_SOURCES.indexOf(a.source) - HIT_SOURCES.indexOf(b.source))
       out.push({ recipe, hits, best: hits[0] })
     }
   }
-  return out.sort((a, b) =>
-    HIT_SOURCES.indexOf(a.best.source) - HIT_SOURCES.indexOf(b.best.source) ||
-    a.recipe.title.localeCompare(b.recipe.title, 'nb', { sensitivity: 'base' }))
+  return sortHits(out, owned)
 }
 
 // ── Gauge → recipes ─────────────────────────────────────────────────────────────────
@@ -312,16 +387,41 @@ export interface ThreadSwap {
   fabric: FabricComparison
 }
 export const MAX_THREAD_SWAPS = 10
-const WEIGHT_STEP = 0.05
 // Candidates per thread before pairing them, so two threads never give hundreds of lists.
 const SWAP_CANDIDATES = 12
 
-// Every thread swapped on its own, and (for two threads) both at once. A thread is replaced by a
-// single yarn of its own main fibre whose gauge range overlaps the thread's, or that has the same
-// thickness or meterage (rankAlternatives with the thread as target, without the combination
-// tables), and by what the pattern itself names for that thread. Nearest the original first:
-// «som originalen», then the smallest difference in weight (in steps of 5 %), then threads in the
-// stash, then the least plastic. The gauge of the new combination is never known: it must be swatched.
+// The candidates for one thread: what the pattern itself names for it, then a single yarn of
+// its own main fibre whose gauge range overlaps the thread's, or that has the same thickness
+// or meterage (rankAlternatives with the thread as target, without the combination tables).
+// Used by threadSwaps and by the thread-swap recipe hits below, so they search the same way.
+export function threadCandidates(args: {
+  thread: AltMember
+  catalogue: YarnRow[]
+  patternYarnIds?: string[]
+  excludeIds: Set<string>
+}): { yarn: YarnRow; source: AltSource }[] {
+  const byId = new Map(args.catalogue.map(y => [y.id, y]))
+  const found = new Map<string, { yarn: YarnRow; source: AltSource }>()
+  for (const id of args.patternYarnIds ?? []) {
+    const y = byId.get(id)
+    if (y && suggestable(y) && !args.excludeIds.has(y.id)) found.set(y.id, { yarn: y, source: 'pattern' })
+  }
+  const ranked = rankAlternatives({
+    targetGauge: args.thread.yarn.gauge_stitches_min, targetGaugeMax: args.thread.yarn.gauge_stitches_max, targetFibre: mainFibre(args.thread.yarn.fibers),
+    targetYarn: args.thread.yarn, excludeYarnId: args.thread.yarn.id, catalogue: args.catalogue, combos: [], swatches: [], patternAlternativeYarnIds: [],
+  })
+  for (const a of ranked) {
+    if (a.members.length !== 1 || a.members[0].strands !== 1) continue
+    const y = a.members[0].yarn
+    if (!args.excludeIds.has(y.id) && !found.has(y.id)) found.set(y.id, { yarn: y, source: a.source })
+  }
+  return [...found.values()]
+}
+
+// Every thread swapped on its own, and (for two threads) both at once. Nearest the original
+// first: «som originalen», then the smallest difference in weight (in steps of 5 %), then
+// threads in the stash, then the least plastic. The gauge of the new combination is never
+// known: it must be swatched.
 export function threadSwaps(args: {
   members: PairMember[]
   catalogue: YarnRow[]
@@ -333,23 +433,10 @@ export function threadSwaps(args: {
   if (original.length < 2 || original.some(m => !m.yarn)) return []
   const orig = original as AltMember[]
   const inOriginal = new Set(orig.map(m => m.yarn.id))
-  const candidates = orig.map((m, index) => {
-    const found = new Map<string, { yarn: YarnRow; source: AltSource }>()
-    for (const p of args.perThread ?? []) {
-      const y = byId.get(p.yarnId)
-      if (p.index === index && y && suggestable(y) && !inOriginal.has(y.id)) found.set(y.id, { yarn: y, source: 'pattern' })
-    }
-    const ranked = rankAlternatives({
-      targetGauge: m.yarn.gauge_stitches_min, targetGaugeMax: m.yarn.gauge_stitches_max, targetFibre: mainFibre(m.yarn.fibers),
-      targetYarn: m.yarn, excludeYarnId: m.yarn.id, catalogue: args.catalogue, combos: [], swatches: [], patternAlternativeYarnIds: [],
-    })
-    for (const a of ranked) {
-      if (a.members.length !== 1 || a.members[0].strands !== 1) continue
-      const y = a.members[0].yarn
-      if (!inOriginal.has(y.id) && !found.has(y.id)) found.set(y.id, { yarn: y, source: a.source })
-    }
-    return [...found.values()]
-  })
+  const candidates = orig.map((m, index) => threadCandidates({
+    thread: m, catalogue: args.catalogue, excludeIds: inOriginal,
+    patternYarnIds: (args.perThread ?? []).filter(p => p.index === index).map(p => p.yarnId),
+  }))
   const out: ThreadSwap[] = []
   const build = (choice: (null | { yarn: YarnRow; source: AltSource })[]) => {
     const members = orig.map((m, i) => (choice[i] ? { yarn: choice[i]!.yarn, strands: m.strands } : m))
@@ -386,9 +473,13 @@ export function pairAlternatives(args: {
   swatches: RawSwatch[]
   patternAlternativeYarnIds?: string[]
   patternAlternatives?: { yarnId: string; strands: number }[]
+  owned?: Map<string, number>
 }): { combinations: Alternative[]; singles: Alternative[] } {
   const byId = new Map(args.catalogue.map(y => [y.id, y]))
   const main = byId.get(args.members[0]?.yarnId ?? '')
+  const original = args.members
+    .map(m => ({ yarn: byId.get(m.yarnId), strands: m.strands }))
+    .filter((m): m is AltMember => m.yarn !== undefined)
   const all = rankAlternatives({
     targetGauge: args.gauge,
     targetFibre: main ? mainFibre(main.fibers) : null,
@@ -398,6 +489,8 @@ export function pairAlternatives(args: {
     swatches: args.swatches,
     patternAlternativeYarnIds: args.patternAlternativeYarnIds ?? [],
     patternAlternatives: args.patternAlternatives,
+    original: original.length ? original : undefined,
+    owned: args.owned,
   })
   const key = memberKey(args.members)
   const rest = all.filter(a => memberKey(a.members.map(m => ({ yarnId: m.yarn.id, strands: m.strands }))) !== key)

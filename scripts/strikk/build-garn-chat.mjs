@@ -56,7 +56,7 @@ chat = chat
     `  legg til \`${host}\`.\n` +
     `- Bedriftskonto (Team/Enterprise): en eier av organisasjonen legger det til under Organization\n` +
     `  settings › Capabilities (nettverkstilgang: pakkebehandlere pluss egne domener).\n` +
-    `- Start en ny chat etterpå; endringen gjelder ifølge Anthropic bare nye samtaler.`)
+    `- Endringen slo inn med en gang i en chat som var i gang da det ble testet (2. desember 2026). Kjør oppslaget på nytt, og start en ny chat bare hvis det fortsatt feiler.`)
   .trimEnd() + `
 
 ## Garn som ikke er i katalogen

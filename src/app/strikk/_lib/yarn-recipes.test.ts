@@ -262,4 +262,46 @@ describe('threadSwaps and the pattern\'s own alternatives for a colour', () => {
     const res = pairAlternatives({ members: PAIR, gauge: 18, catalogue: CAT, combos: [], swatches: [], patternAlternatives: [{ yarnId: 'kidsilk', strands: 2 }] })
     expect(res.combinations.map(a => [a.source, a.members.map(m => `${m.yarn.id}x${m.strands}`)])).toEqual([['pattern', ['kidsilkx2']]])
   })
+
+  describe('thread_swap recipe hits', () => {
+    const catCtx = (): YarnContext => ({ catalogue: new Map(CAT.map(y => [y.id, y])), combos: [], swatches: [] })
+    const glitterbluse = recipe('Glitterbluse mini', [{ yarn_id: 'tilia' }, { yarn_id: 'paia' }], { gauge_stitches_10cm: 18 })
+
+    it('finds a single given yarn as a candidate for one thread, the other thread kept, with the fabric effect', () => {
+      const hits = recipeHitsForYarn(glitterbluse, 'glitter', catCtx())
+      const hit = hits.find(h => h.source === 'thread_swap')!
+      expect(hit.swap?.changed).toEqual([{ from: PAIA, to: GLITTER, source: 'same_metres' }])
+      expect(hit.swap?.unchanged).toEqual([TILIA])
+      expect(hit.swap?.fabric.notes).toEqual([])
+    })
+
+    it('finds a pair where both given yarns are candidates for different threads', () => {
+      const hits = recipesForPair([glitterbluse], [{ yarnId: 'friendly', strands: 1 }, { yarnId: 'glitter', strands: 1 }], catCtx(), null)
+      expect(hits.map(h => h.best.source)).toEqual(['thread_swap'])
+      expect(hits[0].best.swap?.changed.map(c => c.to.id).sort()).toEqual(['friendly', 'glitter'])
+      expect(hits[0].best.swap?.unchanged).toEqual([])
+    })
+
+    it('never lets two given yarns claim the same thread', () => {
+      // Both friendly and kidsilk only match tilia's slot (mohair, gauge near 24-32): no valid
+      // assignment exists, so there is no hit at all for this pair.
+      const hits = recipesForPair([glitterbluse], [{ yarnId: 'friendly', strands: 1 }, { yarnId: 'kidsilk', strands: 1 }], catCtx(), null)
+      expect(hits).toEqual([])
+    })
+
+    it('mixes a thread kept as-is with a thread swapped, and gives nothing when every thread is kept', () => {
+      const mixed = recipesForPair([glitterbluse], [{ yarnId: 'tilia', strands: 1 }, { yarnId: 'glitter', strands: 1 }], catCtx(), null)
+      expect(mixed[0].best.swap?.changed).toEqual([{ from: PAIA, to: GLITTER, source: 'same_metres' }])
+      expect(mixed[0].best.swap?.unchanged).toEqual([TILIA])
+      // Both threads match the colour's own yarns exactly: that is the 'recommended' hit, not a swap.
+      const own = recipesForPair([glitterbluse], PAIR, catCtx(), null)
+      expect(own.map(h => h.best.source)).toEqual(['recommended'])
+    })
+
+    it('sorts thread-swap recipes with tied fabric and weight by what is on the stash', () => {
+      const other = recipe('Kidsilk-genser', [{ yarn_id: 'kidsilk' }, { yarn_id: 'paia' }], { gauge_stitches_10cm: 23 })
+      const hits = recipesForYarn([glitterbluse, other], 'glitter', catCtx(), new Map([['kidsilk', 3]]))
+      expect(hits.map(h => h.recipe.title)).toEqual(['Kidsilk-genser', 'Glitterbluse mini'])
+    })
+  })
 })

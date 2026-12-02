@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parseGaugeQuery, rankAlternatives, searchByGauge } from './yarn-alternatives'
+import { gaugeWarning, parseGaugeQuery, rankAlternatives, searchByGauge } from './yarn-alternatives'
 import type { YarnRow } from './yarns'
 
 function yarn(over: Partial<YarnRow> & { id: string }): YarnRow {
@@ -216,5 +216,46 @@ describe('ranges and meterage', () => {
   it('takes a yarn without a gauge by main fibre and meterage alone, last', () => {
     expect(run(24, 32, [noGauge, friendly, thick])).toEqual([['friendly', 'same_gauge'], ['nogauge', 'same_metres']])
     expect(run(null, null, [noGauge, thick], tilia)).toEqual([['nogauge', 'same_metres']])
+  })
+})
+
+describe('gaugeWarning', () => {
+  const y = yarn({ id: 'y', gauge_stitches_min: 20, gauge_stitches_max: 22 })
+
+  it('warns only for a single strand whose own range lies more than one stitch from the target', () => {
+    expect(gaugeWarning(y, 1, 23)).toBeNull()
+    expect(gaugeWarning(y, 1, 24)).toContain('NB')
+    expect(gaugeWarning(y, 2, 24)).toBeNull()
+    expect(gaugeWarning(y, 1, null)).toBeNull()
+    expect(gaugeWarning(yarn({ id: 'z', gauge_stitches_min: null, gauge_stitches_max: null }), 1, 24)).toBeNull()
+  })
+})
+
+describe('rankAlternatives with original/owned: nearest the original first within a source', () => {
+  // Paia (viscose + metallic, no gauge): Charming Glitter keeps the glitter, Charming loses it.
+  const paia = yarn({ id: 'paia', name: 'Paia', fibers: [{ fiber: 'viskose', percent: 67 }, { fiber: 'metallisk polyester', percent: 33 }], meterage_m: 245, skein_weight_g: 25, gauge_stitches_min: null, gauge_stitches_max: null })
+  const charmingGlitter = yarn({ id: 'glitter', name: 'Charming Glitter', fibers: [{ fiber: 'viskose', percent: 44 }, { fiber: 'polyamid', percent: 34 }, { fiber: 'metallisk polyester', percent: 22 }], meterage_m: 500, skein_weight_g: 50, gauge_stitches_min: null, gauge_stitches_max: null })
+  const charming = yarn({ id: 'charming', name: 'Charming', fibers: [{ fiber: 'viskose', percent: 70 }, { fiber: 'polyamid', percent: 30 }], meterage_m: 450, skein_weight_g: 50, gauge_stitches_min: null, gauge_stitches_max: null })
+  const run = (original: boolean, owned?: Map<string, number>) => rankAlternatives({
+    targetGauge: null, targetFibre: 'viskose', targetYarn: paia, excludeYarnId: 'paia',
+    catalogue: [charming, charmingGlitter], combos: [], swatches: [], patternAlternativeYarnIds: [],
+    original: original ? [{ yarn: paia, strands: 1 }] : undefined, owned,
+  }).map(a => a.members[0].yarn.id)
+
+  it('ranks the yarn nearest the original\'s fabric above one that loses a trait, within the same source', () => {
+    // Without an original, the old rule (plastic, then catalogue order) decides.
+    expect(run(false)).toEqual(['charming', 'glitter'])
+    // With it, «som originalen» (keeps the glitter) goes first.
+    expect(run(true)).toEqual(['glitter', 'charming'])
+  })
+
+  it('ranks what is on the stash first when the fabric match ties', () => {
+    const both = yarn({ id: 'glitter2', name: 'Charming Glitter 2', fibers: charmingGlitter.fibers, meterage_m: 500, skein_weight_g: 50, gauge_stitches_min: null, gauge_stitches_max: null })
+    const result = rankAlternatives({
+      targetGauge: null, targetFibre: 'viskose', targetYarn: paia, excludeYarnId: 'paia',
+      catalogue: [charmingGlitter, both], combos: [], swatches: [], patternAlternativeYarnIds: [],
+      original: [{ yarn: paia, strands: 1 }], owned: new Map([['glitter2', 1]]),
+    }).map(a => a.members[0].yarn.id)
+    expect(result).toEqual(['glitter2', 'glitter'])
   })
 })

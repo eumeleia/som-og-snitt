@@ -300,11 +300,12 @@ function SwapCard({ s, ownedByYarn }: { s: ThreadSwap; ownedByYarn: Map<string, 
 }
 
 // Hits for a yarn or a pair, grouped by where they come from: the recipe's own yarn, the
-// recipe's own alternative, or a suggestion from the app (with its source).
-function RecipeHitList({ hits, byPair, onOpenPair }: {
+// recipe's own alternative, a suggestion from the app (with its source), or a thread swap.
+function RecipeHitList({ hits, byPair, onOpenPair, ownedByYarn }: {
   hits: RecipeForYarn<FilterRecipe>[]
   byPair: boolean
   onOpenPair: (members: PairMember[], recipeId: string, group: number) => void
+  ownedByYarn: Map<string, number>
 }) {
   const grouped = new Map<HitGroup, RecipeForYarn<FilterRecipe>[]>()
   for (const r of hits) {
@@ -315,11 +316,26 @@ function RecipeHitList({ hits, byPair, onOpenPair }: {
     <section data-recipe-hits className="flex flex-col gap-3">
       <h3 className="font-serif text-lg text-stone-700">Oppskrifter {byPair ? 'paret' : 'garnet'} kan brukes til ({hits.length})</h3>
       {hits.length === 0 && <p className="text-sm text-stone-500">Ingen oppskrifter funnet.</p>}
-      {(['recommended', 'pattern', 'alternatives'] as const).map(g => grouped.get(g) && (
+      {(['recommended', 'pattern', 'alternatives', 'threadSwap'] as const).map(g => grouped.get(g) && (
         <div key={g} data-hit-group={g} className="flex flex-col gap-1.5">
           <h4 className="text-sm font-semibold text-stone-600">{HIT_GROUP_LABEL[g]} ({grouped.get(g)!.length})</h4>
           <ul className="flex flex-col gap-1.5">
             {grouped.get(g)!.map(({ recipe, best }) => {
+              if (g === 'threadSwap' && best.swap) {
+                const owned = (y: YarnRow) => ownedByYarn.get(y.id) ?? 0
+                return (
+                  <li key={recipe.id} className="rounded-lg border border-stone-200 bg-white px-3 py-2 flex flex-col gap-0.5">
+                    <Link href={`/strikk/oppskrifter/${recipe.id}`} className="text-sm text-stone-800 min-w-0 truncate hover:underline">{recipe.title}</Link>
+                    <p className="text-xs text-stone-500">
+                      Bytter {best.swap.changed.map((c, i) => `${i > 0 ? ', ' : ''}${yarnLabel(c.from)} → ${yarnLabel(c.to)}`).join('')}
+                      {best.swap.unchanged.length > 0 && `, ${best.swap.unchanged.map(y => `${yarnLabel(y)}${owned(y) > 0 ? ` (${owned(y)} på lager)` : ''}`).join(' + ')} blir stående`}
+                    </p>
+                    <p data-fabric className={`text-xs rounded px-2 py-1 mt-0.5 break-words ${best.swap.fabric.notes.length ? 'text-amber-900 bg-amber-50' : 'text-emerald-900 bg-emerald-50'}`}>
+                      Uttrykk: {best.swap.fabric.notes.length ? best.swap.fabric.notes.join(' · ') : 'som originalen'} · strikkefastheten er ikke prøvd
+                    </p>
+                  </li>
+                )
+              }
               const pairLines = recipe.strikk_yarn_line.filter(l => l.color_group === best.colorGroup)
               const canOpenPair = !byPair && best.heldTogether && pairLines.length > 1 && pairLines.every(l => l.yarn_id)
               return (
@@ -463,10 +479,11 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
       targetGauge: single.gauge_stitches_min, targetGaugeMax: single.gauge_stitches_max,
       targetFibre: mainFibre(single.fibers), targetYarn: single, excludeYarnId: single.id,
       catalogue: yarns, combos, swatches, patternAlternativeYarnIds: [],
+      original: [{ yarn: single, strands: 1 }], owned: ownedByYarn,
     })
-  }, [goal, single, yarns, combos, swatches])
-  const singleRecipeHits = useMemo(() => (goal === 'recipes' && single ? recipesForYarn(recipes, single.id, ctx) : null),
-    [goal, single, recipes, ctx])
+  }, [goal, single, yarns, combos, swatches, ownedByYarn])
+  const singleRecipeHits = useMemo(() => (goal === 'recipes' && single ? recipesForYarn(recipes, single.id, ctx, ownedByYarn) : null),
+    [goal, single, recipes, ctx, ownedByYarn])
 
   // ── A pair: tråd 1 + tråd 2, or a pair opened from a recipe ──
   const linkedPair = byYarn ? linked?.members ?? null : null
@@ -490,18 +507,18 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
   }, [pairRecipe, linked])
   const pairResult = useMemo(() => {
     if (goal !== 'yarn' || !pair || !resolvedPairGauge) return null
-    return pairAlternatives({ members: pair, gauge: resolvedPairGauge.value, catalogue: yarns, combos, swatches, patternAlternatives: pairPattern.whole })
+    return pairAlternatives({ members: pair, gauge: resolvedPairGauge.value, catalogue: yarns, combos, swatches, patternAlternatives: pairPattern.whole, owned: ownedByYarn })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [goal, pairKey, resolvedPairGauge?.value, yarns, combos, swatches, pairPattern])
+  }, [goal, pairKey, resolvedPairGauge?.value, yarns, combos, swatches, pairPattern, ownedByYarn])
   // Needs no gauge for the pair: each thread is matched on its own.
   const swaps = useMemo(() => (goal === 'yarn' && pair ? threadSwaps({ members: pair, catalogue: yarns, perThread: pairPattern.perThread, owned: ownedByYarn }) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [goal, pairKey, yarns, pairPattern, ownedByYarn])
   const pairRecipeHits = useMemo(() => {
     if (goal !== 'recipes' || !pair) return null
-    return recipesForPair(recipes, pair, ctx, resolvedPairGauge)
+    return recipesForPair(recipes, pair, ctx, resolvedPairGauge, ownedByYarn)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [goal, pairKey, resolvedPairGauge?.value, resolvedPairGauge?.source, recipes, ctx])
+  }, [goal, pairKey, resolvedPairGauge?.value, resolvedPairGauge?.source, recipes, ctx, ownedByYarn])
 
   // ── Gauge ──
   // Yarns: the whole catalogue within ±1 stitch, any fibre (searchByGauge), grouped: the same
@@ -605,7 +622,7 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
           </ul>
         </section>
       )}
-      {singleRecipeHits && <RecipeHitList hits={singleRecipeHits} byPair={false} onOpenPair={openPair} />}
+      {singleRecipeHits && <RecipeHitList hits={singleRecipeHits} byPair={false} onOpenPair={openPair} ownedByYarn={ownedByYarn} />}
 
       {/* ── A pair ── */}
       {pair && (
@@ -663,7 +680,7 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
           </section>
         </>
       )}
-      {pairRecipeHits && <RecipeHitList hits={pairRecipeHits} byPair onOpenPair={openPair} />}
+      {pairRecipeHits && <RecipeHitList hits={pairRecipeHits} byPair onOpenPair={openPair} ownedByYarn={ownedByYarn} />}
 
       {goal === 'calc' && (
         <GaugeCalculator yarns={yarns} swatches={swatches}

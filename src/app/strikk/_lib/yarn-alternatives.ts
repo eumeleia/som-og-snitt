@@ -1,7 +1,8 @@
 // Garnalternativer: hvilke garn (eller garn holdt sammen) gir en bestemt strikkefasthet,
 // rangert etter hvor mye vi stoler på kilden. Pure, ingen imports utenom typene fra yarns.ts,
 // så den kan testes uten database.
-import { fibreFamily, isEffectYarn, mainFibre, plasticPercent, type YarnRow } from './yarns'
+import { fibreFamily, formatRange, isEffectYarn, mainFibre, plasticPercent, type YarnRow } from './yarns'
+import { compareFabric, type FabricComparison, type FabricMember } from './fabric'
 
 export const ALT_SOURCES = ['own_swatch', 'skaberglaede', 'pattern', 'drops', 'yarn_info', 'same_gauge', 'same_thickness', 'same_metres'] as const
 export type AltSource = typeof ALT_SOURCES[number]
@@ -18,6 +19,20 @@ const SOURCE_RANK: Record<AltSource, number> = {
 // Strikkefasthet er sjelden helt eksakt; innenfor denne mange masker per 10 cm regnes to
 // strikkefastheter som samme.
 const GAUGE_TOLERANCE = 1
+// En mindre vektforskjell merkes ikke; brukt til å rangere nærmest originalen først (her og i
+// threadSwaps i yarn-recipes.ts).
+export const WEIGHT_STEP = 0.05
+
+// Et enkeltgarns egen strikkefasthet ligger mer enn én maske fra target: garnet strikkes da
+// utenfor det produsenten oppgir. Samme regel for CLI-ens NB-melding, sorteringen i
+// rankAlternatives og appen.
+export function gaugeWarning(yarn: Pick<YarnRow, 'gauge_stitches_min' | 'gauge_stitches_max'>, strands: number, target: number | null): string | null {
+  if (target === null || strands !== 1 || yarn.gauge_stitches_min === null) return null
+  const lo = Number(yarn.gauge_stitches_min), hi = Number(yarn.gauge_stitches_max ?? lo)
+  if (target >= lo - 1 && target <= hi + 1) return null
+  return `NB: garnets egen strikkefasthet er ${formatRange(lo, hi)} m/10 cm, oppskriften ${target.toLocaleString('nb-NO', { maximumFractionDigits: 1 })} m`
+}
+
 // Metres per 50 g within this share count as the same thickness, as for substitutes of a
 // discontinued yarn (yarns.ts). Makers state gauge differently for the same thickness:
 // Viking says 15 stitches for Alpaca Bris, DROPS 17 for Air, both 150 m per 50 g. The gauge
@@ -123,6 +138,11 @@ export function rankAlternatives(args: {
   patternAlternativeYarnIds: string[]
   // The pattern's own alternatives with their number of strands («dobbel Tynn silk mohair»).
   patternAlternatives?: { yarnId: string; strands: number }[]
+  // The thread(s) being replaced: ranks matches nearest its fabric first (SKILL.md's rule),
+  // within the same source. Without it, the source and the plastic share decide alone, as before.
+  original?: FabricMember[]
+  // Maria's stash, to rank what she already owns first within the same source.
+  owned?: Map<string, number>
 }): Alternative[] {
   const { targetFibre, excludeYarnId, catalogue, combos, swatches, patternAlternativeYarnIds } = args
   const lo = args.targetGauge
@@ -198,9 +218,30 @@ export function rankAlternatives(args: {
   }
 
   const multi = new Set([...combos, ...swatches].flatMap(c => c.members.filter(m => m.strands > 1 && m.yarn_id).map(m => m.yarn_id!)))
+  const original = args.original
+  const owned = args.owned
+  // Within the same source, nearest the original first: fabric notes, then weight step, then
+  // without the gauge warning before with it, then most of the suggestion on the stash, then
+  // least plastic (SKILL.md «Velge de beste»). Without an original, the old rule (plastic alone).
+  const bySource = (a: Alternative, b: Alternative) => {
+    const rank = SOURCE_RANK[a.source] - SOURCE_RANK[b.source]
+    if (rank !== 0 || !original) return rank || plasticOf(a) - plasticOf(b)
+    const fa = compareFabric(original, a.members), fb = compareFabric(original, b.members)
+    const notes = Number(fa.notes.length > 0) - Number(fb.notes.length > 0)
+    if (notes !== 0) return notes
+    const weight = (f: FabricComparison) => (f.weightRatio === null ? Infinity : Math.round(Math.abs(f.weightRatio - 1) / WEIGHT_STEP))
+    const w = weight(fa) - weight(fb)
+    if (w !== 0) return w
+    const warns = (alt: Alternative) => (alt.members.length === 1 && alt.members[0].strands === 1 && gaugeWarning(alt.members[0].yarn, 1, targetGauge) !== null ? 1 : 0)
+    const nb = warns(a) - warns(b)
+    if (nb !== 0) return nb
+    const ownedCount = (alt: Alternative) => alt.members.filter(m => (owned?.get(m.yarn.id) ?? 0) > 0).length
+    const own = ownedCount(b) - ownedCount(a)
+    return own || plasticOf(a) - plasticOf(b)
+  }
   return out
     .filter((a, i, all) => all.findIndex(b => sameSuggestion(a, b)) === i)
-    .sort((a, b) => SOURCE_RANK[a.source] - SOURCE_RANK[b.source] || plasticOf(a) - plasticOf(b))
+    .sort(bySource)
     .map(a => (a.members.some(m => m.strands === 1 && multi.has(m.yarn.id))
       ? { ...a, members: a.members.map(m => (m.strands === 1 && multi.has(m.yarn.id) ? { ...m, showStrands: true } : m)) }
       : a))
