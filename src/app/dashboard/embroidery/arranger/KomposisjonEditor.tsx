@@ -2599,7 +2599,7 @@ function MotivPicker({ biblioteket, onVelg, onVelgFlere, onClose }: {
   }, [lasterVersjon])
 
   useEffect(() => {
-    supabase.from('embroidery_bundles').select('*').then(({ data, error }) => {
+    supabase.from('embroidery_bundles').select('*').is('slettet_tid', null).then(({ data, error }) => {
       if (error) { setLasterFeil(`Kunne ikke laste bundles: ${error.message}`); return }
       const map = new Map<string, EmbroideryBundle>()
       for (const row of ((data ?? []) as EmbroideryBundle[])) map.set(row.id, row)

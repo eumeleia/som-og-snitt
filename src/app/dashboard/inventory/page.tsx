@@ -8,6 +8,7 @@ import { useHistoryVisning } from '../_shared/useHistoryVisning'
 import { RecipePicker, type PickerRecipe } from '../_shared/RecipePicker'
 import { ProjectPicker, type PickerProject } from '../_shared/ProjectPicker'
 import { supabase, erSupabaseStorageUrl } from '@/lib/supabase'
+import { moveToTrash } from '@/lib/soppelkurv-client'
 import { deepClone } from '@/lib/deep-clone'
 import {
   unikeProduktnumre, formaterMengdeAntall, byggProduktFraLagerVare, enhetsfeltFraKategori, type Kandidat,
@@ -1501,7 +1502,7 @@ function DeleteDialog({ label, onConfirm, onCancel }: {
       <div className="fixed inset-0 bg-black/30 backdrop-blur-sm" onClick={onCancel} />
       <div className="relative bg-white rounded-2xl p-7 max-w-sm w-full shadow-2xl">
         <h3 className="font-serif text-2xl font-light text-stone-800 mb-2">Slett {label}?</h3>
-        <p className="text-sm text-stone-500 mb-6">Dette slettes permanent og kan ikke gjenopprettes.</p>
+        <p className="text-sm text-stone-500 mb-6">Det ligger i søppelkurven i 30 dager og kan hentes tilbake der.</p>
         <div className="flex gap-3 justify-end">
           <button onClick={onCancel}
             className="px-4 py-2 text-sm text-stone-600 hover:bg-stone-100 rounded-lg transition-colors">
@@ -1559,13 +1560,13 @@ function InventoryDetail({ item, onBack, onSaved, onDelete }: {
   const [oppskrifter, setOppskrifter] = useState<PickerRecipe[]>([])
 
   async function apneProsjektvelger() {
-    const { data } = await supabase.from('projects').select('id, data').order('created_at', { ascending: false })
+    const { data } = await supabase.from('projects').select('id, data').is('slettet_tid', null).order('created_at', { ascending: false })
     setProsjekter((data as PickerProject[]) ?? [])
     setShowProjectPicker(true)
   }
 
   async function apneOppskriftvelger() {
-    const { data } = await supabase.from('recipes').select('id, data').order('created_at', { ascending: false })
+    const { data } = await supabase.from('recipes').select('id, data').is('slettet_tid', null).order('created_at', { ascending: false })
     setOppskrifter((data as PickerRecipe[]) ?? [])
     setShowRecipePicker(true)
   }
@@ -2290,7 +2291,7 @@ function InventoryPageInner() {
     setLoading(true)
     try {
       const { data, error } = await supabase
-        .from('inventory').select('*').order('created_at', { ascending: false })
+        .from('inventory').select('*').is('slettet_tid', null).order('created_at', { ascending: false })
       if (error) throw error
       setItems((data as InventoryItem[]) || [])
     } catch (err) {
@@ -2354,7 +2355,7 @@ function InventoryPageInner() {
   }
 
   async function deleteItem(id: string) {
-    await supabase.from('inventory').delete().eq('id', id)
+    try { await moveToTrash('inventory', id) } catch (err) { window.alert(err instanceof Error ? err.message : 'Klarte ikke slette'); return }
     await load()
     setDeleteId(null)
     setShowDetail(false)

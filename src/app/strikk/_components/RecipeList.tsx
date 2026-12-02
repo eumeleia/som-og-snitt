@@ -16,6 +16,7 @@ import { spellingKey } from '../_lib/yarns'
 import { FilterBar, FilterSheet, HitInfo, filterCount, useFilterData, useStoredFilter } from './RecipeFilters'
 import { FolderBar, FolderSheet, RecipeFolderPicker, WishList, useFolderData } from './RecipeFolders'
 import { inFolder, membership, type FolderKey, type FolderRecipe } from '../_lib/folders'
+import { announceTrash } from '@/lib/soppelkurv-client'
 
 type ListState =
   | { kind: 'loading' }
@@ -197,10 +198,11 @@ export default function RecipeList() {
   }
 
   async function removeRow(r: KnitRecipe) {
-    if (!window.confirm(`Fjerne «${r.title}» fra appen? Filen i den private Disken røres ikke.`)) return
+    if (!window.confirm(`Fjerne «${r.title}» fra appen? Den ligger i søppelkurven i 30 dager. Filen i den private Disken røres ikke.`)) return
     const res = await fetch(`/api/strikk/oppskrifter/${r.id}`, { method: 'DELETE' })
     const body = await res.json().catch(() => ({}))
     if (!res.ok) { window.alert(body.error ?? `Fjerning feilet (${res.status})`); return }
+    announceTrash(body)
     replace(rs => rs.filter(x => x.id !== r.id))
     scheduleOverviewRefresh()
   }
@@ -569,13 +571,14 @@ function EditSheet({ recipe, folders, onClose, onSaved, onDeleted }: {
   }
 
   async function remove() {
-    if (!window.confirm(`Slette «${recipe.title}» fra appen? PDF-en blir liggende i Disk.`)) return
+    if (!window.confirm(`Slette «${recipe.title}» fra appen? Den ligger i søppelkurven i 30 dager, og PDF-en blir liggende i Disk.`)) return
     setBusy(true)
     setError(null)
     try {
       const res = await fetch(`/api/strikk/oppskrifter/${recipe.id}`, { method: 'DELETE' })
       const body = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(body.error ?? `Sletting feilet (${res.status})`)
+      announceTrash(body)
       onDeleted(recipe.id)
       scheduleOverviewRefresh()
     } catch (err) {

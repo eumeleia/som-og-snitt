@@ -80,7 +80,7 @@ export default function ArrangerPage() {
     const [embRes, bundleRes] = await Promise.all([
       hentAllePaginert<Embroidery>(
         (fra, til) => supabase.from('embroidery')
-          .select('*')
+          .select('*').is('slettet_tid', null)
           .order('created_at', { ascending: false })
           .order('id', { ascending: true })
           .range(fra, til),
@@ -88,7 +88,7 @@ export default function ArrangerPage() {
       ),
       hentAllePaginert<EmbroideryBundle>(
         (fra, til) => supabase.from('embroidery_bundles')
-          .select('*')
+          .select('*').is('slettet_tid', null)
           .order('created_at', { ascending: false })
           .order('id', { ascending: true })
           .range(fra, til),

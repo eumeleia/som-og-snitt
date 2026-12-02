@@ -177,7 +177,7 @@ async function findContinueTarget(mode: Mode): Promise<ContinueTarget> {
     return first ? { id: first.id, pdf: true } : null
   }
   const { data, error } = await supabase.from('projects')
-    .select('id, created_at, last_opened_at, pdfs:data->pdfs').eq('data->>status', 'Aktiv')
+    .select('id, created_at, last_opened_at, pdfs:data->pdfs').eq('data->>status', 'Aktiv').is('slettet_tid', null)
   if (error) throw error
   const rows = (data ?? []) as { id: string; created_at: string; last_opened_at: string | null; pdfs: { type?: string }[] | null }[]
   const first = sortByLastOpened(rows)[0]

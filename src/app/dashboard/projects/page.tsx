@@ -7,6 +7,7 @@ import { Suspense, useState, useEffect, useCallback, useRef, type ReactNode, typ
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import ReactMarkdown from 'react-markdown'
 import { supabase } from '@/lib/supabase'
+import { moveToTrash } from '@/lib/soppelkurv-client'
 import { useHistoryVisning } from '../_shared/useHistoryVisning'
 import { deepClone } from '@/lib/deep-clone'
 import { OPEN_SY_PROJECT_EVENT } from '@/lib/menu-pin'
@@ -436,7 +437,7 @@ function NewProjectModal({ onCreated, onClose }: {
     setError('')
     try {
       const { data, error: e } = await supabase
-        .from('recipes').select('*').order('created_at', { ascending: false })
+        .from('recipes').select('*').is('slettet_tid', null).order('created_at', { ascending: false })
       if (e) throw e
       setRecipes((data as PickerRecipe[]) || [])
       setMode('library')
@@ -1834,7 +1835,7 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
     const rid = form.recipeId ?? ''
     if (!rid || (form.pdfAnnotations ?? []).length > 0) return
     let avbrutt = false
-    void supabase.from('projects').select('*').eq('data->>recipeId', rid)
+    void supabase.from('projects').select('*').is('slettet_tid', null).eq('data->>recipeId', rid)
       .order('created_at', { ascending: false })
       .then(({ data, error }) => {
         if (avbrutt || error || !data) return
@@ -1943,7 +1944,7 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
   // ── Recipe linking ──────────────────────────────────────────────────────────
 
   async function openRecipePicker() {
-    const { data } = await supabase.from('recipes').select('*').order('created_at', { ascending: false })
+    const { data } = await supabase.from('recipes').select('*').is('slettet_tid', null).order('created_at', { ascending: false })
     setPickerRecipes((data as PickerRecipe[]) || [])
     setShowRecipePicker(true)
   }
@@ -3204,7 +3205,7 @@ function DeleteDialog({ onConfirm, onCancel }: { onConfirm: () => void; onCancel
       <div className="fixed inset-0 bg-black/30 backdrop-blur-sm" onClick={onCancel} />
       <div className="relative bg-white rounded-2xl p-7 max-w-sm w-full shadow-2xl">
         <h3 className="font-serif text-2xl font-light text-stone-800 mb-2">Slett prosjekt?</h3>
-        <p className="text-sm text-stone-500 mb-6">Prosjektet slettes permanent og kan ikke gjenopprettes.</p>
+        <p className="text-sm text-stone-500 mb-6">Prosjektet ligger i søppelkurven i 30 dager og kan hentes tilbake der.</p>
         <div className="flex gap-3 justify-end">
           <button onClick={onCancel}
             className="px-4 py-2 text-sm text-stone-600 hover:bg-stone-100 rounded-lg transition-colors">
@@ -3312,7 +3313,7 @@ function ProjectsPageInner() {
     setLoading(true)
     try {
       const { data, error } = await supabase
-        .from('projects').select('*').order('created_at', { ascending: false })
+        .from('projects').select('*').is('slettet_tid', null).order('created_at', { ascending: false })
       if (error) throw error
       setProjects((data as Project[]) || [])
     } catch (err) {
@@ -3387,7 +3388,7 @@ function ProjectsPageInner() {
   }, [projects, openRequest])
 
   async function deleteProject(id: string) {
-    await supabase.from('projects').delete().eq('id', id)
+    try { await moveToTrash('projects', id) } catch (err) { window.alert(err instanceof Error ? err.message : 'Klarte ikke slette'); return }
     await load()
     setDeleteId(null)
     setShowDetail(false)

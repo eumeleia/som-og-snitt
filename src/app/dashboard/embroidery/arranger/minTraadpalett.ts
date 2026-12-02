@@ -24,6 +24,7 @@ export async function hentMineTrader(): Promise<MinTrad[]> {
   const { data, error } = await supabase
     .from('inventory')
     .select('id, data')
+    .is('slettet_tid', null)
     .eq('data->>kategori', 'Tilbehør')
     .in('data->>underkategori', ['Broderitråd', 'Broderigarn'])
   if (error) {

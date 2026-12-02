@@ -4,6 +4,7 @@ export const dynamic = 'force-dynamic'
 
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { supabase } from '@/lib/supabase'
+import { moveToTrash } from '@/lib/soppelkurv-client'
 import { hentAllePaginert } from '@/lib/supabasePaginering'
 import { describeError, type ErrorDetails } from '@/lib/error-details'
 import { ErrorDetailsView } from '@/components/ErrorDetailsView'
@@ -631,7 +632,7 @@ function DeleteDialog({ onConfirm, onCancel }: { onConfirm: () => Promise<void>;
     <div className="fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-4">
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 text-center">
         <p className="text-stone-700 font-medium mb-1">Slett broderi?</p>
-        <p className="text-stone-400 text-sm mb-6">Dette kan ikke angres. Alle tilhørende filer slettes.</p>
+        <p className="text-stone-400 text-sm mb-6">Motivet ligger i søppelkurven i 30 dager, med filene, og kan hentes tilbake der.</p>
         <div className="flex gap-3">
           <button
             onClick={onCancel}
@@ -696,7 +697,7 @@ function BundleDeleteDialog({
             />
             <div>
               <div className="text-sm font-medium text-stone-700">Slett motivene også</div>
-              <div className="text-xs text-red-400">Dette kan ikke angres</div>
+              <div className="text-xs text-red-400">Settet og motivene ligger i søppelkurven i 30 dager</div>
             </div>
           </label>
         </div>
@@ -2886,7 +2887,7 @@ export default function EmbroideryPage() {
       const [embRes, bundleRes] = await Promise.all([
         hentAllePaginert<Embroidery>(
           (fra, til) => supabase.from('embroidery')
-            .select('*')
+            .select('*').is('slettet_tid', null)
             .order('created_at', { ascending: false })
             .order('id', { ascending: true })
             .range(fra, til),
@@ -2894,7 +2895,7 @@ export default function EmbroideryPage() {
         ),
         hentAllePaginert<EmbroideryBundle>(
           (fra, til) => supabase.from('embroidery_bundles')
-            .select('*')
+            .select('*').is('slettet_tid', null)
             .order('created_at', { ascending: false })
             .order('id', { ascending: true })
             .range(fra, til),
@@ -2948,27 +2949,9 @@ export default function EmbroideryPage() {
     return () => window.removeEventListener('popstate', handlePopState)
   }, [])
 
+  // To the trash (src/lib/soppelkurv-server.ts); the files go when it is emptied.
   async function deleteItem(id: string) {
-    const item = items.find(i => i.id === id)
-    if (item) {
-      const filesToDelete: string[] = []
-      for (const size of item.data.sizes) {
-        const filename = size.pesUrl.split('/').pop()
-        if (filename) filesToDelete.push(filename)
-      }
-      if (item.data.coverImage) {
-        const f = item.data.coverImage.split('/').pop()
-        if (f) filesToDelete.push(f)
-      }
-      if (item.data.customImage) {
-        const f = item.data.customImage.split('/').pop()
-        if (f) filesToDelete.push(f)
-      }
-      if (filesToDelete.length > 0) {
-        await supabase.storage.from('embroidery-files').remove(filesToDelete)
-      }
-    }
-    await supabase.from('embroidery').delete().eq('id', id)
+    try { await moveToTrash('embroidery', id) } catch (err) { window.alert(err instanceof Error ? err.message : 'Klarte ikke slette'); return }
     setItems(prev => prev.filter(i => i.id !== id))
     setDeleteId(null)
     setCurrentItem(null)
@@ -2983,28 +2966,10 @@ export default function EmbroideryPage() {
         delete newData.bundleId
         await supabase.from('embroidery').update({ data: newData }).eq('id', motif.id)
       }
-    } else {
-      for (const motif of bundleMotifs) {
-        const filesToDelete: string[] = []
-        for (const size of motif.data.sizes) {
-          const filename = size.pesUrl.split('/').pop()
-          if (filename) filesToDelete.push(filename)
-        }
-        if (motif.data.coverImage) {
-          const f = motif.data.coverImage.split('/').pop()
-          if (f) filesToDelete.push(f)
-        }
-        if (motif.data.customImage) {
-          const f = motif.data.customImage.split('/').pop()
-          if (f) filesToDelete.push(f)
-        }
-        if (filesToDelete.length > 0) {
-          await supabase.storage.from('embroidery-files').remove(filesToDelete)
-        }
-        await supabase.from('embroidery').delete().eq('id', motif.id)
-      }
     }
-    await supabase.from('embroidery_bundles').delete().eq('id', bundleId)
+    // The set to the trash; without «detach» its motifs go with it (same group, so «Angre»
+    // brings back exactly the set). The files go when the trash is emptied.
+    try { await moveToTrash('embroidery_bundles', bundleId) } catch (err) { window.alert(err instanceof Error ? err.message : 'Klarte ikke slette'); return }
     setDeleteBundleId(null)
     setCurrentBundle(null)
     setView('gallery')

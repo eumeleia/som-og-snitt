@@ -7,6 +7,7 @@ import { useState, useEffect, useCallback, useRef, type ReactNode, type ChangeEv
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
+import { moveToTrash } from '@/lib/soppelkurv-client'
 import { useHistoryVisning } from '../_shared/useHistoryVisning'
 import { deepClone } from '@/lib/deep-clone'
 import { describeError, type ErrorDetails } from '@/lib/error-details'
@@ -1202,7 +1203,7 @@ function DeleteDialog({ onConfirm, onCancel }: { onConfirm: () => void; onCancel
       <div className="fixed inset-0 bg-black/30 backdrop-blur-sm" onClick={onCancel} />
       <div className="relative bg-white rounded-2xl p-7 max-w-sm w-full shadow-2xl">
         <h3 className="font-serif text-2xl font-light text-stone-800 mb-2">Slett oppskrift?</h3>
-        <p className="text-sm text-stone-500 mb-6">Oppskriften slettes permanent og kan ikke gjenopprettes.</p>
+        <p className="text-sm text-stone-500 mb-6">Oppskriften ligger i søppelkurven i 30 dager og kan hentes tilbake der.</p>
         <div className="flex gap-3 justify-end">
           <button onClick={onCancel}
             className="px-4 py-2 text-sm text-stone-600 hover:bg-stone-100 rounded-lg transition-colors">
@@ -1548,6 +1549,7 @@ function RecipeDetail({ recipe, onBack, onSaved, onDelete }: {
       const { data: rows } = await supabase
         .from('projects')
         .select('data')
+        .is('slettet_tid', null)
         .eq('data->>recipeId', recipe.id)
       const collected: RoAnnotation[] = []
       for (const row of (rows ?? [])) {
@@ -2334,7 +2336,7 @@ export default function RecipesPage() {
     setLoading(true)
     try {
       const { data, error } = await supabase
-        .from('recipes').select('*').order('created_at', { ascending: false })
+        .from('recipes').select('*').is('slettet_tid', null).order('created_at', { ascending: false })
       if (error) throw error
       setRecipes((data as Recipe[]) || [])
     } catch (err) {
@@ -2391,7 +2393,7 @@ export default function RecipesPage() {
   }
 
   async function deleteRecipe(id: string) {
-    await supabase.from('recipes').delete().eq('id', id)
+    try { await moveToTrash('recipes', id) } catch (err) { window.alert(err instanceof Error ? err.message : 'Klarte ikke slette'); return }
     await load()
     setDeleteId(null)
     setShowDetail(false)

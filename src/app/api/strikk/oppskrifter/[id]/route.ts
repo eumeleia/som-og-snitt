@@ -4,11 +4,17 @@ import { RECIPE_SELECT, type KnitRecipe } from '@/app/strikk/_lib/recipes'
 import { parseRecipePatch } from '@/app/strikk/_lib/recipe-patch'
 import { syncRecipeDriveName } from '@/lib/strikk-drive'
 import { logDriveError } from '@/lib/drive-log'
+import { TrashError, moveToTrash } from '@/lib/soppelkurv-server'
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
   process.env.SUPABASE_SERVICE_ROLE_KEY!,
 )
+// The anon key for the sewing, technique and embroidery tables (src/lib/soppelkurv-server.ts).
+const trashDb = {
+  admin: supabaseAdmin,
+  app: createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!),
+}
 
 export async function PATCH(req: NextRequest, ctx: RouteContext<'/api/strikk/oppskrifter/[id]'>) {
   try {
@@ -44,17 +50,17 @@ export async function PATCH(req: NextRequest, ctx: RouteContext<'/api/strikk/opp
   }
 }
 
-// Sletter bare raden. PDF-en blir liggende i Disk.
+// Til søppelkurven (src/lib/soppelkurv-server.ts), med uttrekket, mappene og ønskene.
+// PDF-en blir liggende i Disk, også når kurven tømmes. Nektes mens et planlagt eller
+// pågående prosjekt bruker oppskriften.
 export async function DELETE(_req: NextRequest, ctx: RouteContext<'/api/strikk/oppskrifter/[id]'>) {
   try {
     const { id } = await ctx.params
-    const { error } = await supabaseAdmin.from('strikk_oppskrift').delete().eq('id', id)
-    if (error) return NextResponse.json({ error: `Klarte ikke slette: ${error.message}` }, { status: 500 })
-    return NextResponse.json({ ok: true })
+    return NextResponse.json({ ok: true, ...await moveToTrash(trashDb, 'strikk_oppskrift', id) })
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : 'Ukjent feil' },
-      { status: 500 },
+      { status: err instanceof TrashError ? err.status : 500 },
     )
   }
 }

@@ -162,12 +162,13 @@ export type LagerStatus = typeof LAGER_STATUSES[number]
 export const LAGER_STATUS_LABEL: Record<LagerStatus, string> = { ledig: 'Ledig', planlagt: 'Planlagt', brukes: 'Brukes' }
 
 // The Lager status filter (ledig/planlagt/brukes): every part the row has. Free skeins are
-// ledig, a planned project's share planlagt, an in-progress one's brukes. A row with only
-// done shares and nothing left is used up and shown nowhere (an empty list).
+// ledig, a planned project's share planlagt, an in-progress one's brukes. A row with nothing
+// left (no skeins, no leftover) and no active share is used up and shown nowhere (an empty
+// list), also when the done project it went to has been deleted and its share with it.
 export function stashStatuses(row: AllocRow & Pick<StashRow, 'leftover_g'>): LagerStatus[] {
   const active = activeAllocations(row)
   if (active.length === 0) {
-    const usedUp = (row.allocations ?? []).length > 0 && row.skein_count <= 0 && !(row.leftover_g && row.leftover_g > 0)
+    const usedUp = row.skein_count <= 0 && !(row.leftover_g && row.leftover_g > 0)
     return usedUp ? [] : ['ledig']
   }
   const out: LagerStatus[] = []

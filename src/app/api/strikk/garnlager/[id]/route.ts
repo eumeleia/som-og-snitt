@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { MISSING_COLUMN, STASH_SELECTS, STASH_STATUSES, checkAllocations, isActiveProject, parseAllocations, type AllocationInput } from '@/app/strikk/_lib/stash'
+import { TrashError, moveToTrash } from '@/lib/soppelkurv-server'
 
 // anon/authenticated har bare SELECT på strikk_yarn_stash og strikk_yarn_stash_project
 // (migrasjon 024/035). Alt Maria retter, tildeler, slår sammen, godkjenner eller sletter i
@@ -9,6 +10,11 @@ const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
   process.env.SUPABASE_SERVICE_ROLE_KEY!,
 )
+// The anon key for the sewing, technique and embroidery tables (src/lib/soppelkurv-server.ts).
+const trashDb = {
+  admin: supabaseAdmin,
+  app: createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!),
+}
 
 class BadRequest extends Error {}
 
@@ -116,15 +122,12 @@ export async function PATCH(req: NextRequest, ctx: RouteContext<'/api/strikk/gar
   }
 }
 
+// Til søppelkurven med andelene i prosjekter; bildet slettes først når kurven tømmes.
 export async function DELETE(_req: NextRequest, ctx: RouteContext<'/api/strikk/garnlager/[id]'>) {
   try {
     const { id } = await ctx.params
-    const { data: row } = await supabaseAdmin.from('strikk_yarn_stash').select('thumbnail_path').eq('id', id).maybeSingle()
-    const { error } = await supabaseAdmin.from('strikk_yarn_stash').delete().eq('id', id)
-    if (error) return NextResponse.json({ error: `Klarte ikke slette: ${error.message}` }, { status: 500 })
-    if (row?.thumbnail_path) await supabaseAdmin.storage.from('strikk-thumbnails').remove([row.thumbnail_path])
-    return NextResponse.json({ ok: true })
+    return NextResponse.json({ ok: true, ...await moveToTrash(trashDb, 'strikk_yarn_stash', id) })
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : 'Ukjent feil' }, { status: 500 })
+    return NextResponse.json({ error: err instanceof Error ? err.message : 'Ukjent feil' }, { status: err instanceof TrashError ? err.status : 500 })
   }
 }

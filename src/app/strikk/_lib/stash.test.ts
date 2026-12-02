@@ -69,6 +69,10 @@ describe('stashStatuses', () => {
     expect(stashStatuses({ skein_count: 0, leftover_g: null, allocations: [share(null, 'done')] })).toEqual([])
     expect(stashStatuses({ skein_count: 2, leftover_g: null, allocations: [share(3, 'done')] })).toEqual(['ledig'])
   })
+  it('keeps a used-up row used up when its done project is deleted (the share goes with it)', () => {
+    expect(stashStatuses({ skein_count: 0, leftover_g: null, allocations: [] })).toEqual([])
+    expect(stashStatuses({ skein_count: 0, leftover_g: 30, allocations: [] })).toEqual(['ledig'])
+  })
 })
 
 describe('stashThumbnailUrl', () => {

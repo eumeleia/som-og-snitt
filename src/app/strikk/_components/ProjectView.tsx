@@ -32,6 +32,7 @@ import { signedInOrOffline } from '@/lib/offline-auth'
 import { idbStore, hasIndexedDb, type ProjectBundle } from '../_lib/offline'
 import { fetchProjectBundle, OFFLINE_EVENT, ProjectMissingError } from '../_lib/project-bundle'
 import { formatPair, type PairMember } from '../_lib/yarn-recipes'
+import { announceTrash } from '@/lib/soppelkurv-client'
 
 // Colours knitted with a carry-along yarn whose yarns are all in the catalogue, as pairs
 // «Alternativ» can look up.
@@ -337,10 +338,11 @@ export default function ProjectView({ id, initialView }: { id: string; initialVi
   }
 
   async function deleteProject() {
-    if (!window.confirm(`Slette «${project?.name}»? Dette kan ikke angres.`)) return
+    if (!window.confirm(`Slette «${project?.name}»? Det ligger i søppelkurven i 30 dager.`)) return
     const res = await fetch(`/api/strikk/projects/${id}`, { method: 'DELETE' })
-    if (res.ok) router.replace('/strikk/prosjekter')
-    else setError('Kunne ikke slette prosjektet')
+    const body = await res.json().catch(() => ({}))
+    if (res.ok) { announceTrash(body); router.replace('/strikk/prosjekter') }
+    else setError(body.error ?? 'Kunne ikke slette prosjektet')
   }
 
   if (!authed) return null

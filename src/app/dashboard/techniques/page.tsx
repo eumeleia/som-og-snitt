@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef, useId } from 'react'
 import { useHistoryVisning } from '../_shared/useHistoryVisning'
 import { supabase } from '@/lib/supabase'
+import { moveToTrash } from '@/lib/soppelkurv-client'
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
@@ -194,7 +195,7 @@ function DeleteDialog({ onConfirm, onCancel }: { onConfirm: () => void; onCancel
     <div className="fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-4">
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-sm p-6 text-center">
         <p className="text-stone-700 font-medium mb-1">Slett teknikk?</p>
-        <p className="text-stone-400 text-sm mb-6">Dette kan ikke angres.</p>
+        <p className="text-stone-400 text-sm mb-6">Det ligger i søppelkurven i 30 dager og kan hentes tilbake der.</p>
         <div className="flex gap-3">
           <button onClick={onCancel}
             className="flex-1 py-2.5 border border-stone-200 rounded-xl text-sm text-stone-600 hover:bg-stone-50 transition-colors">
@@ -540,7 +541,7 @@ export default function TechniquesPage() {
     setLoading(true)
     try {
       const { data, error } = await supabase
-        .from('techniques').select('*').order('created_at', { ascending: false })
+        .from('techniques').select('*').is('slettet_tid', null).order('created_at', { ascending: false })
       if (error) throw error
       setItems((data as Technique[]) || [])
     } catch (err) {
@@ -580,7 +581,7 @@ export default function TechniquesPage() {
   }
 
   async function deleteItem(id: string) {
-    await supabase.from('techniques').delete().eq('id', id)
+    try { await moveToTrash('techniques', id) } catch (err) { window.alert(err instanceof Error ? err.message : 'Klarte ikke slette'); return }
     await load()
     setDeleteId(null)
     setShowDetail(false)

@@ -14,6 +14,7 @@ import { mainFibre, type YarnRow } from '../_lib/yarns'
 import YarnFavoriteStar from './YarnFavoriteStar'
 import YarnAlternatives from './YarnAlternatives'
 import { readQuery, writeQuery } from '../_lib/url-query'
+import { announceTrash } from '@/lib/soppelkurv-client'
 import AddStashForm from './AddStashForm'
 import StashRowEditor from './StashRowEditor'
 
@@ -200,7 +201,9 @@ export default function GarnlagerList() {
     setConfirmingDelete(null)
     await withBusy(row.id, async () => {
       const res = await fetch(`/api/strikk/garnlager/${row.id}`, { method: 'DELETE' })
-      if (!res.ok) throw new Error((await res.json()).error ?? 'Sletting feilet')
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(body.error ?? 'Sletting feilet')
+      announceTrash(body)
       setRows(rs => rs?.filter(r => r.id !== row.id) ?? rs)
     })
   }

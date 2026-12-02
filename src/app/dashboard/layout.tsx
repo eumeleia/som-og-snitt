@@ -11,6 +11,7 @@ import { MobileBottomBar, ModeRouteSync, ModeTabs } from './_shared/ModeNav'
 import { isMode, syncModeFromUser } from '@/lib/mode'
 import { runOfflineSync } from '@/app/strikk/_lib/project-bundle'
 import { useMarkInApp } from '@/lib/in-app-history'
+import UndoTrashToast from '@/components/UndoTrashToast'
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const menuRef = useRef<HTMLDivElement>(null)
@@ -86,6 +87,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   return (
     <div className="has-bottombar min-h-screen overflow-x-hidden flex" style={{ backgroundColor: '#FAF7F4' }}>
       <ModeRouteSync />
+      <UndoTrashToast />
       {/* Desktop persistent sidebar */}
       {desktopOpen && (
         <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:flex-shrink-0 lg:sticky lg:top-0 lg:h-screen border-r border-stone-200">

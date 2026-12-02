@@ -35,7 +35,7 @@ export async function loadPins(): Promise<MenuPin[]> {
       const recipe = (p as unknown as { strikk_oppskrift: { title: string | null } | null }).strikk_oppskrift
       out.push({ kind: 'strikk', projectId: p.id, name: p.name || recipe?.title || 'Uten navn' })
     } else {
-      const { data: p } = await supabase.from('projects').select('id, data->>name').eq('id', row.project_id).maybeSingle()
+      const { data: p } = await supabase.from('projects').select('id, data->>name').eq('id', row.project_id).is('slettet_tid', null).maybeSingle()
       if (!p) continue
       out.push({ kind: 'sy', projectId: p.id, name: (p as { name: string | null }).name || 'Uten navn' })
     }

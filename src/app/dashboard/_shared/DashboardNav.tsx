@@ -42,6 +42,8 @@ const TOOL_ICONS: Record<string, IconName> = { '/strikk/gjennomgang': 'check', '
 const STRIKK_TOOL_SECTIONS: NavSection[] = STRIKK_TOOLS.map(t => ({ label: t.label, href: t.href, icon: TOOL_ICONS[t.href] ?? 'gear' }))
 
 const TECHNIQUES: NavSection = { label: 'Teknikker', icon: 'scissors', href: '/dashboard/techniques' }
+// One trash for both modes (strikk, sying, teknikker, broderi).
+const TRASH: NavSection = { label: 'Søppelkurv', icon: 'trash', href: '/dashboard/soppelkurv' }
 
 // label: null = no heading (the toggle above already says which mode this is).
 const GROUPS: { mode: Mode; label: string | null; sections: NavSection[] }[] = [
@@ -87,6 +89,8 @@ const GROUPS: { mode: Mode; label: string | null; sections: NavSection[] }[] = [
       { label: 'Bilde til broderi',  icon: 'photo', href: '/dashboard/embroidery/bilde-til-broderi' },
     ],
   },
+  { mode: 'strikk', label: null, sections: [TRASH] },
+  { mode: 'sy', label: null, sections: [TRASH] },
 ]
 
 function isSectionActive(section: NavSection, pathname: string): boolean {

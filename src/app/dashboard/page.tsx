@@ -59,7 +59,7 @@ export default function DashboardHomePage() {
 
   useEffect(() => {
     Promise.all([
-      supabase.from('projects').select('id, created_at, last_opened_at, data'),
+      supabase.from('projects').select('id, created_at, last_opened_at, data').is('slettet_tid', null),
       supabase.from('strikk_project').select(PROJECT_LIST_SELECT).eq('status', 'in_progress'),
     ]).then(([syRes, strikkRes]) => {
       if (syRes.error) console.error('[dashboard] henting av syprosjekter feilet', syRes.error)
