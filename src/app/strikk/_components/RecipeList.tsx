@@ -14,7 +14,7 @@ import DriveExpired from './DriveExpired'
 import { scheduleOverviewRefresh } from '../_lib/overview-client'
 import { spellingKey } from '../_lib/yarns'
 import { FilterBar, FilterSheet, HitInfo, filterCount, useFilterData, useStoredFilter } from './RecipeFilters'
-import { FolderBar, FolderSheet, RecipeFolderPicker, WishList, useFolderData } from './RecipeFolders'
+import { FolderBar, FolderSheet, RecipeFolderPicker, useFolderData } from './RecipeFolders'
 import { inFolder, membership, type FolderKey, type FolderRecipe } from '../_lib/folders'
 import { announceTrash } from '@/lib/soppelkurv-client'
 
@@ -284,7 +284,8 @@ export default function RecipeList() {
     const p = place
     restoring.current = p
     const raf = requestAnimationFrame(() => {
-      setFolder(p.folder)
+      // The wish list was a folder here before it got its own page.
+      setFolder(p.folder === 'wish' ? 'all' : p.folder)
       setPaging({ key: JSON.stringify([filter, p.folder]), count: Math.max(PAGE, p.count) })
       setRestoreTick(n => n + 1)
     })
@@ -423,18 +424,17 @@ export default function RecipeList() {
       {list.kind === 'ready' && list.recipes.length > 0 && (
         <FolderBar current={folder} onChange={setFolder} recipes={folderRecipes} data={folderData} onOpenSheet={() => setFolderSheet(true)} />
       )}
-      {list.kind === 'ready' && folder === 'wish' && <WishList data={folderData} recipes={list.recipes} update={updateFolders} />}
-      {folder !== 'wish' && list.kind === 'ready' && list.recipes.length > 0 && filterData.kind === 'ready' && view && shownItems && (
+      {list.kind === 'ready' && list.recipes.length > 0 && filterData.kind === 'ready' && view && shownItems && (
         <FilterBar filter={filter} onChange={setFilter} yarns={filterData.yarns} shown={shownItems.length}
           total={list.recipes.length} unread={view.unread} onOpen={() => setFiltersOpen(true)} />
       )}
       {list.kind === 'ready' && filterData.kind === 'error' && (
         <p className="text-sm text-amber-800 break-words">Filtrene er ikke tilgjengelige: {filterData.text}</p>
       )}
-      {folder !== 'wish' && list.kind === 'ready' && list.recipes.length > 0 && shownItems && shownItems.length === 0 && (
+      {list.kind === 'ready' && list.recipes.length > 0 && shownItems && shownItems.length === 0 && (
         <p className="text-sm text-stone-500">{folder === 'all' ? 'Ingen oppskrifter passer filtrene.' : 'Ingen oppskrifter i denne mappa.'}</p>
       )}
-      {folder !== 'wish' && list.kind === 'ready' && pageItems && pageItems.length > 0 && (
+      {list.kind === 'ready' && pageItems && pageItems.length > 0 && (
         <ul className="flex flex-col divide-y divide-stone-200 rounded-2xl border border-stone-200 bg-white overflow-hidden">
           {pageItems.map(({ recipe: r, result }) => {
             const elsewhere = visibleIds !== null && !visibleIds.has(r.drive_file_id)
@@ -488,7 +488,7 @@ export default function RecipeList() {
           })}
         </ul>
       )}
-      {folder !== 'wish' && pageCount < total && <div ref={sentinel} aria-hidden className="h-px" />}
+      {pageCount < total && <div ref={sentinel} aria-hidden className="h-px" />}
 
       {newRecipes && (
         <NewRecipesSheet recipes={newRecipes} onDone={saved => {

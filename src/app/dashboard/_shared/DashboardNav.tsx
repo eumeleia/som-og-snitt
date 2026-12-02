@@ -42,6 +42,8 @@ const TOOL_ICONS: Record<string, IconName> = { '/strikk/gjennomgang': 'check', '
 const STRIKK_TOOL_SECTIONS: NavSection[] = STRIKK_TOOLS.map(t => ({ label: t.label, href: t.href, icon: TOOL_ICONS[t.href] ?? 'gear' }))
 
 const TECHNIQUES: NavSection = { label: 'Teknikker', icon: 'scissors', href: '/dashboard/techniques' }
+// One wish list page; it shows the wishes of the mode Maria is in.
+const WISHLIST: NavSection = { label: 'Ønskeliste', icon: 'heart', href: '/dashboard/onskeliste' }
 // One trash for both modes (strikk, sying, teknikker, broderi).
 const TRASH: NavSection = { label: 'Søppelkurv', icon: 'trash', href: '/dashboard/soppelkurv' }
 
@@ -52,6 +54,7 @@ const GROUPS: { mode: Mode; label: string | null; sections: NavSection[] }[] = [
     label: null,
     sections: [
       ...STRIKK_NAV.map(s => ({ label: s.label, href: s.href, icon: STRIKK_ICONS[s.href] ?? 'yarn' as IconName })),
+      WISHLIST,
       TECHNIQUES,
     ],
   },
@@ -77,6 +80,7 @@ const GROUPS: { mode: Mode; label: string | null; sections: NavSection[] }[] = [
           { label: 'Utstyr',   href: '/dashboard/inventory?kategori=Utstyr',   icon: 'sewingfoot', activeQuery: { key: 'kategori', value: 'Utstyr' } },
         ],
       },
+      WISHLIST,
     ],
   },
   {

@@ -6,20 +6,40 @@ import { AUDIENCE_LABEL } from './recipe-filter'
 
 export interface Folder { id: string; name: string; created_at: string }
 export interface FolderLink { folder_id: string; oppskrift_id: string }
+// The wish list, for both modes since migration 038 (the table keeps its old name).
+export const WISH_MODES = ['strikk', 'sy'] as const
+export type WishMode = typeof WISH_MODES[number]
+export const WISH_KINDS = ['oppskrift', 'garn', 'stoff', 'tilbehor'] as const
+export type WishKind = typeof WISH_KINDS[number]
+export const WISH_KIND_LABEL: Record<WishKind, string> = { oppskrift: 'Oppskrift', garn: 'Garn', stoff: 'Stoff', tilbehor: 'Tilbehør' }
+// What can be wished for in each mode, in the order the choices are shown.
+export const KINDS_BY_MODE: Record<WishMode, WishKind[]> = { strikk: ['oppskrift', 'garn', 'tilbehor'], sy: ['oppskrift', 'stoff', 'tilbehor'] }
+
 export interface Wish {
   id: string
+  modus: WishMode
+  kind: WishKind
+  // For kind oppskrift: the recipe itself. For the others: the recipe it is wished for.
   oppskrift_id: string | null
+  sy_recipe_id: string | null
+  yarn_id: string | null
   title: string | null
   designer: string | null
   url: string | null
   price_nok: number | null
+  price_checked_at: string | null
+  color: string | null
+  quantity: string | null
   note: string | null
   image_path: string | null
+  image_url: string | null
   image_at: string | null
   created_at: string
 }
 
-export const WISH_SELECT = 'id, oppskrift_id, title, designer, url, price_nok, note, image_path, image_at, created_at'
+export const WISH_SELECT = 'id, modus, kind, oppskrift_id, sy_recipe_id, yarn_id, title, designer, url, price_nok, price_checked_at, color, quantity, note, image_path, image_url, image_at, created_at'
+// A recipe that is on the list as itself (not yarn for it).
+export const isRecipeWish = (w: Pick<Wish, 'kind'>) => w.kind === 'oppskrift'
 export const WISH_BUCKET = 'strikk-wishes'
 export const MIGRATION_031 = 'Egne mapper og ønskelista krever migrasjon 031. Kjør den i Supabase først.'
 
@@ -83,12 +103,27 @@ export function cleanFolderName(input: unknown): string | null {
 }
 
 export interface WishInput {
+  modus: WishMode
+  kind: WishKind
   oppskrift_id: string | null
+  sy_recipe_id: string | null
+  yarn_id: string | null
   title: string | null
   designer: string | null
   url: string | null
   price_nok: number | null
+  price_checked_at: string | null
+  color: string | null
+  quantity: string | null
+  image_url: string | null
   note: string | null
+}
+
+const UUID = /^[0-9a-f-]{36}$/i
+const webUrl = (u: string): string | null => {
+  const withScheme = /^https?:\/\//i.test(u) ? u : `https://${u}`
+  try { new URL(withScheme) } catch { return null }
+  return /^https?:\/\/[^/\s]+\.[^/\s]+/i.test(withScheme) ? withScheme : null
 }
 
 const text = (v: unknown, max: number): string | null => {
@@ -103,9 +138,25 @@ export function parseWish(body: unknown, partial = false): { ok: true; value: Pa
   if (!body || typeof body !== 'object') return { ok: false, error: 'Ugyldige data' }
   const b = body as Record<string, unknown>
   const out: Partial<WishInput> = {}
-  if ('oppskrift_id' in b) {
-    if (b.oppskrift_id !== null && (typeof b.oppskrift_id !== 'string' || !/^[0-9a-f-]{36}$/i.test(b.oppskrift_id))) return { ok: false, error: 'Ukjent oppskrift' }
-    out.oppskrift_id = b.oppskrift_id as string | null
+  for (const k of ['oppskrift_id', 'sy_recipe_id', 'yarn_id'] as const) {
+    if (!(k in b)) continue
+    if (b[k] !== null && (typeof b[k] !== 'string' || !UUID.test(b[k] as string))) return { ok: false, error: k === 'yarn_id' ? 'Ukjent garn' : 'Ukjent oppskrift' }
+    out[k] = b[k] as string | null
+  }
+  if ('modus' in b) {
+    if (!(WISH_MODES as readonly unknown[]).includes(b.modus)) return { ok: false, error: 'Ukjent modus' }
+    out.modus = b.modus as WishMode
+  }
+  if ('kind' in b) {
+    if (!(WISH_KINDS as readonly unknown[]).includes(b.kind)) return { ok: false, error: 'Ukjent type ønske' }
+    out.kind = b.kind as WishKind
+  }
+  if ('color' in b) out.color = text(b.color, 120)
+  if ('quantity' in b) out.quantity = text(b.quantity, 120)
+  if ('price_checked_at' in b) out.price_checked_at = typeof b.price_checked_at === 'string' && !Number.isNaN(Date.parse(b.price_checked_at)) ? b.price_checked_at : null
+  if ('image_url' in b) {
+    const u = text(b.image_url, 2000)
+    out.image_url = u ? webUrl(u) : null
   }
   if ('title' in b) out.title = text(b.title, 200)
   if ('designer' in b) out.designer = text(b.designer, 200)
@@ -113,10 +164,9 @@ export function parseWish(body: unknown, partial = false): { ok: true; value: Pa
   if ('url' in b) {
     const u = text(b.url, 2000)
     if (u) {
-      const withScheme = /^https?:\/\//i.test(u) ? u : `https://${u}`
-      try { new URL(withScheme) } catch { return { ok: false, error: 'Lenken er ikke en nettadresse' } }
-      if (!/^https?:\/\/[^/\s]+\.[^/\s]+/i.test(withScheme)) return { ok: false, error: 'Lenken er ikke en nettadresse' }
-      out.url = withScheme
+      const ok = webUrl(u)
+      if (!ok) return { ok: false, error: 'Lenken er ikke en nettadresse' }
+      out.url = ok
     } else out.url = null
   }
   if ('price_nok' in b) {
@@ -128,12 +178,15 @@ export function parseWish(body: unknown, partial = false): { ok: true; value: Pa
       out.price_nok = Math.round(n * 100) / 100
     }
   }
-  if (!partial && !out.oppskrift_id && !out.title) return { ok: false, error: 'Skriv navnet på oppskriften' }
+  // A recipe from a library needs nothing more; everything else needs a name.
+  const fromLibrary = (out.kind ?? 'oppskrift') === 'oppskrift' && !!(out.oppskrift_id || out.sy_recipe_id)
+  if (!partial && !fromLibrary && !out.title) return { ok: false, error: 'Skriv hva du ønsker deg' }
   return { ok: true, value: out }
 }
 
-export function wishImageUrl(w: Pick<Wish, 'image_path' | 'image_at'>, base = process.env.NEXT_PUBLIC_SUPABASE_URL): string | null {
-  if (!w.image_path || !base) return null
+// The picture Maria added, else the shop's picture.
+export function wishImageUrl(w: Pick<Wish, 'image_path' | 'image_at'> & Partial<Pick<Wish, 'image_url'>>, base = process.env.NEXT_PUBLIC_SUPABASE_URL): string | null {
+  if (!w.image_path || !base) return w.image_url ?? null
   const v = w.image_at ? `?v=${Date.parse(w.image_at)}` : ''
   return `${base}/storage/v1/object/public/${WISH_BUCKET}/${encodeURIComponent(w.image_path)}${v}`
 }

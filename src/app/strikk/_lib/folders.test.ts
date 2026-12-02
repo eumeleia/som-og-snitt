@@ -46,7 +46,7 @@ describe('wishes', () => {
     expect(parseWish({ oppskrift_id: ID })).toEqual({ ok: true, value: { oppskrift_id: ID } })
   })
   it('needs a name for a recipe Maria does not have, and reads the rest', () => {
-    expect(parseWish({ title: '  ', designer: 'X' })).toEqual({ ok: false, error: 'Skriv navnet på oppskriften' })
+    expect(parseWish({ title: '  ', designer: 'X' })).toEqual({ ok: false, error: 'Skriv hva du ønsker deg' })
     const w = parseWish({ title: 'Fluffy Cable', designer: 'Lene', url: 'petiteknit.com/products/x', price_nok: 'ca. 89,50 kr', note: ' Til jul ' })
     expect(w).toEqual({ ok: true, value: { title: 'Fluffy Cable', designer: 'Lene', url: 'https://petiteknit.com/products/x', price_nok: 89.5, note: 'Til jul' } })
   })
@@ -55,6 +55,16 @@ describe('wishes', () => {
     expect(parseWish({ title: 'A', price_nok: 'gratis' }).ok).toBe(false)
     expect(parseWish({ title: 'A', price_nok: -5 }).ok).toBe(false)
     expect(parseWish({ oppskrift_id: 'abc' }).ok).toBe(false)
+  })
+  it('takes yarn, fabric and accessories for both modes, with colour, amount and the shop picture', () => {
+    const w = parseWish({ modus: 'strikk', kind: 'garn', title: 'Lille Lerke', yarn_id: 'f7600ac6-91a8-44a4-9d49-91feefbeaef0', oppskrift_id: '4bfc1ee0-e979-43c0-bded-e82335b1f019', color: ' 0020 ', quantity: '4 nøster', image_url: 'checkout.garnius.no/l.png', price_checked_at: '2026-12-02T10:00:00Z' })
+    expect(w).toEqual({ ok: true, value: { modus: 'strikk', kind: 'garn', title: 'Lille Lerke', yarn_id: 'f7600ac6-91a8-44a4-9d49-91feefbeaef0', oppskrift_id: '4bfc1ee0-e979-43c0-bded-e82335b1f019', color: '0020', quantity: '4 nøster', image_url: 'https://checkout.garnius.no/l.png', price_checked_at: '2026-12-02T10:00:00Z' } })
+    // Yarn for a recipe still needs its own name; the recipe itself does not.
+    expect(parseWish({ kind: 'garn', oppskrift_id: '4bfc1ee0-e979-43c0-bded-e82335b1f019' }).ok).toBe(false)
+    expect(parseWish({ modus: 'sy', sy_recipe_id: '4bfc1ee0-e979-43c0-bded-e82335b1f019' }).ok).toBe(true)
+    expect(parseWish({ modus: 'quilt', title: 'A' }).ok).toBe(false)
+    expect(parseWish({ kind: 'sko', title: 'A' }).ok).toBe(false)
+    expect(parseWish({ title: 'A', yarn_id: 'nei' }).ok).toBe(false)
   })
   it('lets a change leave out the name', () => {
     expect(parseWish({ note: 'ny' }, true)).toEqual({ ok: true, value: { note: 'ny' } })

@@ -14,9 +14,10 @@ export async function PATCH(req: NextRequest, ctx: RouteContext<'/api/strikk/wis
     const { id } = await ctx.params
     const parsed = parseWish(await req.json().catch(() => null), true)
     if (!parsed.ok) return NextResponse.json({ error: parsed.error }, { status: 400 })
-    delete parsed.value.oppskrift_id
+    // A recipe wish stays the recipe it is; yarn and accessories may change which recipe they are for.
+    if ((parsed.value.kind ?? 'oppskrift') === 'oppskrift') { delete parsed.value.oppskrift_id; delete parsed.value.sy_recipe_id }
     const { data, error } = await supabaseAdmin.from('strikk_wish').update(parsed.value).eq('id', id).select(WISH_SELECT).maybeSingle()
-    if (error) return NextResponse.json({ error: error.code === '23514' ? 'Skriv navnet på oppskriften' : error.message }, { status: error.code === '23514' ? 400 : 500 })
+    if (error) return NextResponse.json({ error: error.code === '23514' ? 'Skriv hva du ønsker deg' : error.message }, { status: error.code === '23514' ? 400 : 500 })
     if (!data) return NextResponse.json({ error: 'Fant ikke ønsket' }, { status: 404 })
     return NextResponse.json(data)
   } catch (err) { return fail(err) }

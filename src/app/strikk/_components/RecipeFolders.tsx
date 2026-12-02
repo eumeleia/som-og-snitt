@@ -1,19 +1,17 @@
 'use client'
 
-// Folders and the wish list in Strikk › Oppskrifter: the row of folders above the list, the
-// sheet with every folder, the folder choices for one recipe, and the wish list itself.
-import { useCallback, useEffect, useRef, useState } from 'react'
-import Link from 'next/link'
+// Folders in Strikk › Oppskrifter: the row of folders above the list, the sheet with every
+// folder, and the folder choices for one recipe (with «Ønskeliste»). The wish list itself is
+// its own page, /dashboard/onskeliste; its form and calls are shared from here.
+import { useCallback, useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { chip } from '@/lib/chip'
 import {
-  MIGRATION_031, WISH_SELECT, autoFolders, folderLabel, formatPrice, membership, wishImageUrl,
+  MIGRATION_031, WISH_SELECT, autoFolders, folderLabel, isRecipeWish, membership,
   type AutoFolder, type Folder, type FolderKey, type FolderLink, type FolderRecipe, type Wish,
 } from '../_lib/folders'
 import { isMissingTable } from '../_lib/project-photos'
 import { compressCover } from '../_lib/cover'
-import { thumbnailUrl, type KnitRecipe } from '../_lib/recipes'
-import ProjectRecipePicker from './ProjectRecipePicker'
 
 export type FolderData =
   | { kind: 'loading' }
@@ -28,7 +26,8 @@ export function useFolderData(reload: number): [FolderData, (fn: (d: Extract<Fol
     void Promise.all([
       supabase.from('strikk_folder').select('id, name, created_at').order('name'),
       supabase.from('strikk_folder_recipe').select('folder_id, oppskrift_id'),
-      supabase.from('strikk_wish').select(WISH_SELECT).order('created_at', { ascending: false }),
+      // Only Strikk's own recipe wishes: the folder choices tick «Ønskeliste» from these.
+      supabase.from('strikk_wish').select(WISH_SELECT).eq('modus', 'strikk').order('created_at', { ascending: false }),
     ]).then(([f, l, w]) => {
       if (!alive) return
       const err = f.error ?? l.error ?? w.error
@@ -56,9 +55,9 @@ const deleteFolder = (id: string) => call<{ ok: true }>(`/api/strikk/folders/${i
 const setMember = (folderId: string, recipeId: string, member: boolean) =>
   call<{ ok: true }>(`/api/strikk/folders/${folderId}/recipes`, 'PUT', { oppskrift_id: recipeId, member })
 export const addWish = (body: Record<string, unknown>) => call<Wish>('/api/strikk/wishes', 'POST', body)
-const patchWish = (id: string, body: Record<string, unknown>) => call<Wish>(`/api/strikk/wishes/${id}`, 'PATCH', body)
+export const patchWish = (id: string, body: Record<string, unknown>) => call<Wish>(`/api/strikk/wishes/${id}`, 'PATCH', body)
 export const removeWish = (id: string) => call<{ ok: true }>(`/api/strikk/wishes/${id}`, 'DELETE')
-async function uploadWishImage(id: string, file: File): Promise<Pick<Wish, 'image_path' | 'image_at'>> {
+export async function uploadWishImage(id: string, file: File): Promise<Pick<Wish, 'image_path' | 'image_at'>> {
   const blob = await compressCover(file)
   const res = await fetch(`/api/strikk/wishes/${id}/image`, { method: 'POST', headers: { 'Content-Type': 'image/jpeg' }, body: blob })
   const json = await res.json().catch(() => ({}))
@@ -66,7 +65,7 @@ async function uploadWishImage(id: string, file: File): Promise<Pick<Wish, 'imag
   return json
 }
 
-// The row above the list: Alle, Favoritter, Ønskeliste, Maria's own folders, and «Mapper»
+// The row above the list: Alle, Favoritter, Maria's own folders, and «Mapper»
 // for the rest (garment types and audiences), which shows the chosen one as a chip.
 export function FolderBar({ current, onChange, recipes, data, onOpenSheet }: {
   current: FolderKey
@@ -81,7 +80,6 @@ export function FolderBar({ current, onChange, recipes, data, onOpenSheet }: {
   const fixed: { key: FolderKey; label: string; count?: number }[] = [
     { key: 'all', label: 'Alle' },
     { key: 'fav', label: 'Favoritter', count: auto.favorites },
-    ...(data.kind === 'ready' ? [{ key: 'wish', label: 'Ønskeliste', count: data.wishes.length }] : []),
     ...folders.map(f => ({ key: `f:${f.id}`, label: f.name, count: members.get(f.id)?.size ?? 0 })),
   ]
   const autoChosen = current.startsWith('g:') || current.startsWith('a:')
@@ -102,7 +100,7 @@ export function FolderBar({ current, onChange, recipes, data, onOpenSheet }: {
   )
 }
 
-function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   useEffect(() => {
     const keys = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
     window.addEventListener('keydown', keys)
@@ -238,7 +236,7 @@ export function RecipeFolderPicker({ recipeId, data, update }: {
   if (data.kind === 'missing') return <p className="text-xs text-amber-800">{MIGRATION_031}</p>
   if (data.kind !== 'ready') return null
   const inFolders = new Set(data.links.filter(l => l.oppskrift_id === recipeId).map(l => l.folder_id))
-  const wish = data.wishes.find(w => w.oppskrift_id === recipeId)
+  const wish = data.wishes.find(w => w.oppskrift_id === recipeId && isRecipeWish(w))
 
   async function run(fn: () => Promise<void>) {
     setErr(null); setBusy(true)
@@ -279,142 +277,5 @@ export function RecipeFolderPicker({ recipeId, data, update }: {
       </div>
       {err && <p className="text-xs text-red-700 break-words">{err}</p>}
     </fieldset>
-  )
-}
-
-const field = 'h-11 px-3 rounded-lg border border-stone-300 bg-white text-base text-stone-900'
-
-// Add or change a wish Maria does not have in the library yet.
-function WishForm({ wish, onSaved, onDeleted, onClose }: {
-  wish: Wish | null
-  onSaved: (w: Wish) => void
-  onDeleted: (id: string) => void
-  onClose: () => void
-}) {
-  const [title, setTitle] = useState(wish?.title ?? '')
-  const [designer, setDesigner] = useState(wish?.designer ?? '')
-  const [url, setUrl] = useState(wish?.url ?? '')
-  const [price, setPrice] = useState(wish?.price_nok?.toString().replace('.', ',') ?? '')
-  const [note, setNote] = useState(wish?.note ?? '')
-  const [file, setFile] = useState<File | null>(null)
-  const [busy, setBusy] = useState<string | null>(null)
-  const [err, setErr] = useState<string | null>(null)
-  const input = useRef<HTMLInputElement>(null)
-  const fromLibrary = !!wish?.oppskrift_id
-
-  async function save() {
-    setErr(null); setBusy('Lagrer …')
-    try {
-      const body = { title, designer, url, price_nok: price, note }
-      let saved = wish ? await patchWish(wish.id, body) : await addWish(body)
-      if (file) { setBusy('Gjør bildet mindre …'); saved = { ...saved, ...await uploadWishImage(saved.id, file) } }
-      onSaved(saved)
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : 'Klarte ikke lagre')
-      setBusy(null)
-    }
-  }
-
-  return (
-    <Sheet title={wish ? 'Endre ønske' : 'Nytt ønske'} onClose={onClose}>
-      <form className="flex flex-col gap-3" onSubmit={e => { e.preventDefault(); void save() }}>
-        {!fromLibrary && (
-          <>
-            <label className="flex flex-col gap-1 text-sm text-stone-600">Navn<input value={title} onChange={e => setTitle(e.target.value)} className={field} /></label>
-            <label className="flex flex-col gap-1 text-sm text-stone-600">Designer<input value={designer} onChange={e => setDesigner(e.target.value)} className={field} /></label>
-          </>
-        )}
-        <label className="flex flex-col gap-1 text-sm text-stone-600">Lenke<input value={url} onChange={e => setUrl(e.target.value)} inputMode="url" placeholder="https://" className={field} /></label>
-        <label className="flex flex-col gap-1 text-sm text-stone-600">Ca. pris (kr)<input value={price} onChange={e => setPrice(e.target.value)} inputMode="decimal" className={`${field} w-32`} /></label>
-        <label className="flex flex-col gap-1 text-sm text-stone-600">Notat<textarea value={note} onChange={e => setNote(e.target.value)} rows={3} className="px-3 py-2 rounded-lg border border-stone-300 bg-white text-base text-stone-900" /></label>
-        <div className="flex items-center gap-2">
-          <input ref={input} type="file" accept="image/*" className="hidden" onChange={e => setFile(e.target.files?.[0] ?? null)} />
-          <button type="button" onClick={() => input.current?.click()} className="h-10 px-3 rounded-xl border border-stone-300 bg-white text-sm">
-            {wish?.image_path || file ? 'Bytt bilde' : 'Legg til bilde'}
-          </button>
-          {file && <span className="text-xs text-stone-500 truncate">{file.name}</span>}
-        </div>
-        {busy && <p className="text-xs text-stone-500">{busy}</p>}
-        {err && <p className="text-sm text-red-700 break-words">{err}</p>}
-        <div className="flex gap-2">
-          <button type="button" onClick={onClose} className="flex-1 h-11 rounded-xl border border-stone-300 text-stone-700">Avbryt</button>
-          <button type="submit" disabled={busy !== null || (!fromLibrary && !title.trim())} className="flex-1 h-11 rounded-xl bg-[#2E5339] text-white disabled:opacity-40">Lagre</button>
-        </div>
-        {wish && (
-          <button type="button" disabled={busy !== null} className="h-10 text-sm text-red-700"
-            onClick={async () => {
-              if (!window.confirm('Fjerne fra ønskelista?')) return
-              try { await removeWish(wish.id); onDeleted(wish.id) } catch (e) { setErr(e instanceof Error ? e.message : 'Klarte ikke fjerne') }
-            }}>Fjern fra ønskelista</button>
-        )}
-      </form>
-    </Sheet>
-  )
-}
-
-// The wish list: recipes from the library and recipes Maria does not have yet.
-export function WishList({ data, recipes, update }: {
-  data: FolderData
-  recipes: KnitRecipe[]
-  update: ReturnType<typeof useFolderData>[1]
-}) {
-  const [form, setForm] = useState<Wish | 'new' | null>(null)
-  const [picking, setPicking] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
-  if (data.kind === 'missing') return <p className="text-sm text-amber-800">{MIGRATION_031}</p>
-  if (data.kind === 'error') return <p className="text-sm text-red-700 break-words">{data.text}</p>
-  if (data.kind !== 'ready') return <p className="text-sm text-stone-500">Henter ønskelista …</p>
-  const byId = new Map(recipes.map(r => [r.id, r]))
-
-  return (
-    <div className="flex flex-col gap-3" data-wish-list>
-      <div className="flex gap-2">
-        <button onClick={() => setForm('new')} className="h-10 px-3 rounded-xl bg-[#2E5339] text-white text-sm">+ Oppskrift du ikke har</button>
-        <button onClick={() => setPicking(true)} className="h-10 px-3 rounded-xl border border-stone-300 bg-white text-sm">Fra biblioteket</button>
-      </div>
-      {err && <p className="text-sm text-red-700 break-words">{err}</p>}
-      {data.wishes.length === 0 && <p className="text-sm text-stone-500">Ønskelista er tom.</p>}
-      <ul className="flex flex-col divide-y divide-stone-200 rounded-2xl border border-stone-200 bg-white overflow-hidden">
-        {data.wishes.map(w => {
-          const r = w.oppskrift_id ? byId.get(w.oppskrift_id) : undefined
-          const img = wishImageUrl(w) ?? (r ? thumbnailUrl(r) : null)
-          const title = r?.title ?? w.title ?? 'Uten navn'
-          const designer = r?.designer ?? w.designer
-          return (
-            <li key={w.id} className="flex gap-3 px-3 py-2.5">
-              <div className="w-12 h-16 shrink-0 rounded-md border border-stone-200 bg-stone-100 overflow-hidden">
-                {/* eslint-disable-next-line @next/next/no-img-element -- a small public file */}
-                {img && <img src={img} alt="" loading="lazy" className="w-full h-full object-cover object-top" />}
-              </div>
-              <div className="flex-1 min-w-0">
-                {r
-                  ? <Link href={`/strikk/oppskrifter/${r.id}`} className="block text-base text-stone-800 truncate underline-offset-2 hover:underline">{title}</Link>
-                  : <div className="text-base text-stone-800 truncate">{title}</div>}
-                <div className="text-sm text-stone-500 truncate">
-                  {[designer, r ? 'i biblioteket' : null, formatPrice(w.price_nok)].filter(Boolean).join(' · ')}
-                </div>
-                {w.note && <p className="text-xs text-stone-600 mt-0.5 line-clamp-2">{w.note}</p>}
-                {w.url && <a href={w.url} target="_blank" rel="noreferrer" className="text-xs text-[#8B6340] underline break-all line-clamp-1">{w.url.replace(/^https?:\/\/(www\.)?/, '')}</a>}
-              </div>
-              <button onClick={() => setForm(w)} aria-label={`Endre ${title}`} className="w-10 h-10 shrink-0 flex items-center justify-center text-stone-500">
-                <svg viewBox="0 0 24 24" className="w-5 h-5" fill="currentColor"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>
-              </button>
-            </li>
-          )
-        })}
-      </ul>
-      {form && (
-        <WishForm wish={form === 'new' ? null : form} onClose={() => setForm(null)}
-          onSaved={w => { update(d => ({ ...d, wishes: d.wishes.some(x => x.id === w.id) ? d.wishes.map(x => (x.id === w.id ? w : x)) : [w, ...d.wishes] })); setForm(null) }}
-          onDeleted={id => { update(d => ({ ...d, wishes: d.wishes.filter(x => x.id !== id) })); setForm(null) }} />
-      )}
-      {picking && (
-        <ProjectRecipePicker onClose={() => setPicking(false)} onSelect={async r => {
-          setPicking(false); setErr(null)
-          try { const w = await addWish({ oppskrift_id: r.id }); update(d => ({ ...d, wishes: [w, ...d.wishes] })) }
-          catch (e) { setErr(e instanceof Error ? e.message : 'Klarte ikke lagre') }
-        }} />
-      )}
-    </div>
   )
 }

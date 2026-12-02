@@ -8,12 +8,12 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { moveToTrash } from '@/lib/soppelkurv-client'
+import { addWish, removeWish } from '@/app/strikk/_components/RecipeFolders'
 import { useHistoryVisning } from '../_shared/useHistoryVisning'
 import { deepClone } from '@/lib/deep-clone'
 import { describeError, type ErrorDetails } from '@/lib/error-details'
 import { ErrorDetailsView } from '@/components/ErrorDetailsView'
 import { hentTekstFraSide } from '@/lib/pdf-text'
-import { chip } from '@/lib/chip'
 import { hentArbeidskopi, slettArbeidskopi } from '@/lib/arbeidskopi'
 import {
   DndContext, closestCenter, PointerSensor, TouchSensor,
@@ -1483,6 +1483,35 @@ function RecipePdfViewerModal({
 
 // ── RecipeDetail ──────────────────────────────────────────────────────────────
 
+// «Ønskeliste» for one sewing recipe: a row in the wish list (/dashboard/onskeliste), saved at
+// once. Replaces data.wish, which migration 038 moved there.
+function SyWishToggle({ recipeId, name }: { recipeId: string; name: string }) {
+  const [wishId, setWishId] = useState<string | null | undefined>(undefined)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  useEffect(() => {
+    supabase.from('strikk_wish').select('id').eq('sy_recipe_id', recipeId).eq('kind', 'oppskrift').maybeSingle()
+      .then(({ data, error }) => { if (error) setErr(error.message); else setWishId(data?.id ?? null) })
+  }, [recipeId])
+  async function toggle(on: boolean) {
+    setBusy(true); setErr(null)
+    try {
+      if (on) setWishId((await addWish({ modus: 'sy', sy_recipe_id: recipeId, title: name || 'Syoppskrift' })).id)
+      else if (wishId) { await removeWish(wishId); setWishId(null) }
+    } catch (e) { setErr(e instanceof Error ? e.message : 'Klarte ikke lagre') }
+    setBusy(false)
+  }
+  return (
+    <div>
+      <label className="flex items-center gap-2 text-sm text-stone-800">
+        <input type="checkbox" checked={!!wishId} disabled={busy || wishId === undefined} onChange={e => void toggle(e.target.checked)} />
+        Ønskeliste <span className="text-xs text-stone-400">(lagres med en gang)</span>
+      </label>
+      {err && <p className="text-xs text-red-700 break-words">{err}</p>}
+    </div>
+  )
+}
+
 function RecipeDetail({ recipe, onBack, onSaved, onDelete }: {
   recipe: Recipe
   onBack: () => void
@@ -1939,11 +1968,7 @@ function RecipeDetail({ recipe, onBack, onSaved, onDelete }: {
               )}
             </div>
           </div>
-          <label className="flex items-center gap-2 text-sm text-stone-800">
-            <input type="checkbox" checked={form.wish === true}
-              onChange={e => upd({ wish: e.target.checked ? true : undefined })} />
-            Ønskeliste
-          </label>
+          <SyWishToggle recipeId={recipe.id} name={form.name} />
         </div>
 
         {/* ── 3. Størrelser ── */}
@@ -2285,7 +2310,6 @@ export default function RecipesPage() {
   const [orderSaving, setOrderSaving]       = useState(false)
   const [orderSaved, setOrderSaved]         = useState(false)
   const [minRating, setMinRating]           = useState(0)
-  const [wishOnly, setWishOnly]             = useState(false)
   const [starDropdownOpen, setStarDropdownOpen] = useState(false)
   const [categoryFilter, setCategoryFilter] = useState('')
   const starDropdownRef = useRef<HTMLDivElement>(null)
@@ -2418,11 +2442,8 @@ export default function RecipesPage() {
       || r.data.sizes.some(sz => sz.toLowerCase().includes(q))
     const matchesRating = minRating === 0 || (r.data.rating ?? 0) >= minRating
     const matchesCategory = !categoryFilter || r.data.category.toLowerCase() === categoryFilter.toLowerCase()
-    const matchesWish = !wishOnly || r.data.wish === true
-    return matchesSearch && matchesRating && matchesCategory && matchesWish
+    return matchesSearch && matchesRating && matchesCategory
   })
-  // Like Strikk: the count is the whole wish list, whatever else is filtered.
-  const wishCount = recipes.filter(r => r.data.wish === true).length
 
   const sortedFiltered = [...filtered].sort((a, b) => {
     if (sortBy === 'Nyeste') return new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
@@ -2627,10 +2648,6 @@ export default function RecipesPage() {
             )}
           </div>
 
-          <button onClick={() => setWishOnly(w => !w)} aria-pressed={wishOnly} className={chip(wishOnly)}>
-            Ønskeliste<span className={wishOnly ? 'text-white/60' : 'text-stone-400'}> {wishCount}</span>
-          </button>
-
           {orderSaving && <span className="text-xs text-stone-400 ml-1">Lagrer…</span>}
           {!orderSaving && orderSaved && <span className="text-xs text-emerald-500 font-medium ml-1">Lagret ✓</span>}
           {/* The pattern generator. Was a second round button by the + in the corner. */}
@@ -2658,7 +2675,7 @@ export default function RecipesPage() {
                 d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414A1 1 0 0119 9.414V19a2 2 0 01-2 2z" />
             </svg>
             <p className="font-serif text-2xl text-stone-400 font-light">
-              {recipes.length === 0 ? 'Ingen oppskrifter ennå' : wishOnly && wishCount === 0 ? 'Ønskelista er tom.' : 'Ingen treff'}
+              {recipes.length === 0 ? 'Ingen oppskrifter ennå' : 'Ingen treff'}
             </p>
             {recipes.length === 0 && (
               <>
