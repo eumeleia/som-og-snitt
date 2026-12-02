@@ -65,7 +65,16 @@ describe('recipeHitsForYarn', () => {
     expect(recipeHitsForYarn(r, 'gone', ctx())).toEqual([])
   })
 
-  it('offers a yarn with plastic like any other yarn', () => {
+  it('keeps a yarn with more than 50 % plastic as the recipe\'s own yarn, but never suggests it', () => {
+    const synth = yarn('synth', 'Akrylgarn', { fibers: [{ fiber: 'ull', percent: 30 }, { fiber: 'akryl', percent: 70 }] }, { has_plastic: true })
+    const c: YarnContext = { ...ctx(), catalogue: new Map([...YARNS, synth].map(y => [y.id, y])) }
+    expect(recipeHitsForYarn(recipe('Bruker', [{ yarn_id: 'synth' }]), 'synth', c).map(h => h.source)).toEqual(['recommended'])
+    const named = recipe('Nevner', [{ yarn_id: 'merino' }])
+    named.strikk_yarn_alternative = [{ yarn_line_id: named.strikk_yarn_line[0].id, color_group: 0, yarn_id: 'synth', source: 'pattern' }]
+    expect(recipeHitsForYarn(named, 'synth', c)).toEqual([])
+  })
+
+  it('offers a yarn with up to 50 % plastic like any other yarn', () => {
     const r = recipe('Sokker', [{ yarn_id: 'merino' }])
     r.strikk_yarn_alternative = [{ yarn_line_id: null, color_group: 0, yarn_id: 'plastic', source: 'pattern' }]
     expect(recipeHitsForYarn(r, 'plastic', ctx()).map(h => h.source)).toEqual(['pattern'])

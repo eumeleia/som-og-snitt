@@ -14,6 +14,7 @@ import {
 } from '../_lib/yarn-recipes'
 import type { StashRow } from '../_lib/stash'
 import YarnFavoriteStar from './YarnFavoriteStar'
+import { compareFabric, type FabricMember } from '../_lib/fabric'
 import { MAX_STRANDS, MAX_YARNS, RULE_TEXT, estimateGauge, matchingSwatches, parseNeedle } from '../_lib/gauge-calc'
 
 const SOURCE_LABEL: Record<Alternative['source'], string> = {
@@ -92,12 +93,15 @@ function Facts({ yarn, target }: { yarn: YarnRow; target?: YarnRow | null }) {
   )
 }
 
-function AlternativeCard({ a, target, ownedByYarn, onYarnUpdated }: {
+function AlternativeCard({ a, target, original, ownedByYarn, onYarnUpdated }: {
   a: Alternative
   target: YarnRow | null
+  // The yarn or pair being replaced, for what the swap does to the fabric.
+  original?: FabricMember[] | null
   ownedByYarn: Map<string, number>
   onYarnUpdated: (yarnId: string, patch: { favorite?: boolean | null; price_per_skein?: number | null }) => void
 }) {
+  const fabric = original?.length ? compareFabric(original, a.members) : null
   return (
     <li className="rounded-xl border border-stone-200 bg-white p-3">
       <div className="flex items-center justify-between gap-2">
@@ -126,6 +130,9 @@ function AlternativeCard({ a, target, ownedByYarn, onYarnUpdated }: {
         <p className="text-xs text-stone-600 mt-1.5">
           Sammen: {[a.gauge_stitches_10cm !== null && `${formatRange(a.gauge_stitches_10cm, a.gauge_stitches_10cm)} m/10 cm`, a.needle_mm !== null && `pinne ${fmt(a.needle_mm)} mm`].filter(Boolean).join(' · ') || 'strikkefasthet ikke oppgitt'}
         </p>
+      )}
+      {fabric && fabric.notes.length > 0 && (
+        <p data-fabric className="text-xs text-amber-900 bg-amber-50 rounded px-2 py-1 mt-1.5 break-words">Uttrykk: {fabric.notes.join(' · ')}</p>
       )}
       {a.note && <p className="text-xs text-stone-500 mt-1 break-words">{a.note}</p>}
     </li>
@@ -419,6 +426,8 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
   const pair: PairMember[] | null = !byYarn ? null
     : linkedPair ?? (thread1 && thread2 ? [{ yarnId: thread1.id, strands: 1 }, { yarnId: thread2.id, strands: 1 }] : null)
   const pairKey = pair ? formatPair(pair) : null
+  const pairFabric: FabricMember[] | null = pair?.every(m => byId.has(m.yarnId))
+    ? pair.map(m => ({ yarn: byId.get(m.yarnId)!, strands: m.strands })) : null
   const pairRecipe = linked?.recipeId ? recipes.find(r => r.id === linked.recipeId) ?? null : null
   const recipeGauge = pairRecipe?.gauge_stitches_10cm !== undefined && pairRecipe?.gauge_stitches_10cm !== null ? Number(pairRecipe.gauge_stitches_10cm) : null
   const tableGauge = pair ? pairGaugeWithSource(pair, combos, swatches) : null
@@ -542,7 +551,7 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
           {yarnAlternatives && yarnAlternatives.length === 0 && <p className="text-sm text-stone-500">Ingen alternativer funnet.</p>}
           <ul className="flex flex-col gap-2">
             {ownedFirst(yarnAlternatives ?? []).map((a, i) => (
-              <AlternativeCard key={i} a={a} target={single} ownedByYarn={ownedByYarn} onYarnUpdated={onYarnUpdated} />
+              <AlternativeCard key={i} a={a} target={single} original={[{ yarn: single, strands: 1 }]} ownedByYarn={ownedByYarn} onYarnUpdated={onYarnUpdated} />
             ))}
           </ul>
         </section>
@@ -581,14 +590,14 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
             <h3 className="font-serif text-lg text-stone-700">Andre trådkombinasjoner ({pairResult.combinations.length})</h3>
             {pairResult.combinations.length === 0 && <p className="text-sm text-stone-500">Ingen funnet.</p>}
             <ul className="flex flex-col gap-2">
-              {ownedFirst(pairResult.combinations).map((a, i) => <AlternativeCard key={i} a={a} target={null} ownedByYarn={ownedByYarn} onYarnUpdated={onYarnUpdated} />)}
+              {ownedFirst(pairResult.combinations).map((a, i) => <AlternativeCard key={i} a={a} target={null} original={pairFabric} ownedByYarn={ownedByYarn} onYarnUpdated={onYarnUpdated} />)}
             </ul>
           </section>
           <section className="flex flex-col gap-2">
             <h3 className="font-serif text-lg text-stone-700">Enkeltgarn med samme strikkefasthet ({pairResult.singles.length})</h3>
             {pairResult.singles.length === 0 && <p className="text-sm text-stone-500">Ingen funnet.</p>}
             <ul className="flex flex-col gap-2">
-              {ownedFirst(pairResult.singles).map((a, i) => <AlternativeCard key={i} a={a} target={byId.get(pair![0].yarnId) ?? null} ownedByYarn={ownedByYarn} onYarnUpdated={onYarnUpdated} />)}
+              {ownedFirst(pairResult.singles).map((a, i) => <AlternativeCard key={i} a={a} target={byId.get(pair![0].yarnId) ?? null} original={pairFabric} ownedByYarn={ownedByYarn} onYarnUpdated={onYarnUpdated} />)}
             </ul>
           </section>
         </>

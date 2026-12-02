@@ -65,6 +65,19 @@ export function isPlasticFiber(fiber: string): boolean {
   return PLASTIC.some(p => f.includes(p))
 }
 
+// The plastic share in percent, null when the fibre content (or a plastic fibre's share)
+// is not known.
+export function plasticPercent(fibers: Fiber[]): number | null {
+  if (fibers.length === 0) return null
+  let sum = 0
+  for (const f of fibers) {
+    if (!isPlasticFiber(f.fiber)) continue
+    if (f.percent === null) return null
+    sum += Number(f.percent)
+  }
+  return sum
+}
+
 // null when the fibre content is not known.
 export function hasPlastic(fibers: Fiber[]): boolean | null {
   if (fibers.length === 0) return null

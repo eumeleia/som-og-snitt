@@ -1,7 +1,7 @@
 // Garnalternativer: hvilke garn (eller garn holdt sammen) gir en bestemt strikkefasthet,
 // rangert etter hvor mye vi stoler på kilden. Pure, ingen imports utenom typene fra yarns.ts,
 // så den kan testes uten database.
-import { fibreFamily, mainFibre, type YarnRow } from './yarns'
+import { fibreFamily, mainFibre, plasticPercent, type YarnRow } from './yarns'
 
 export const ALT_SOURCES = ['own_swatch', 'skaberglaede', 'pattern', 'drops', 'yarn_info', 'same_gauge', 'same_thickness'] as const
 export type AltSource = typeof ALT_SOURCES[number]
@@ -52,9 +52,14 @@ function gaugeMatches(a: number | null, b: number | null): boolean {
   return a !== null && b !== null && Math.abs(a - b) <= GAUGE_TOLERANCE
 }
 
-// Utgått garn blir aldri foreslått, uansett kilde. Garn med plast foreslås som annet garn;
-// fibersammensetningen vises ved hvert forslag, så Maria vurderer selv.
-const suggestable = (y: YarnRow) => !y.discontinued
+// Utgått garn blir aldri foreslått, uansett kilde, og heller ikke garn med mer enn
+// MAX_PLASTIC_PERCENT plast (Marias valg 2026-12-02). Garn med mindre plast foreslås, med
+// fibersammensetningen vist, men etter garn med mindre plast fra samme kilde. Ukjent fiber
+// stoppes ikke. Originalgarnet i en oppskrift og garn på lager vises uansett.
+export const MAX_PLASTIC_PERCENT = 50
+export const suggestable = (y: YarnRow) => !y.discontinued && (plasticPercent(y.fibers) ?? 0) <= MAX_PLASTIC_PERCENT
+// The most plastic in any member of a suggestion; unknown counts as none.
+const plasticOf = (a: Alternative) => Math.max(0, ...a.members.map(m => plasticPercent(m.yarn.fibers) ?? 0))
 
 export interface RawCombo {
   source: 'skaberglaede' | 'drops' | 'yarn_info'
@@ -176,7 +181,7 @@ export function rankAlternatives(args: {
   const multi = new Set([...combos, ...swatches].flatMap(c => c.members.filter(m => m.strands > 1 && m.yarn_id).map(m => m.yarn_id!)))
   return out
     .filter((a, i, all) => all.findIndex(b => sameSuggestion(a, b)) === i)
-    .sort((a, b) => SOURCE_RANK[a.source] - SOURCE_RANK[b.source])
+    .sort((a, b) => SOURCE_RANK[a.source] - SOURCE_RANK[b.source] || plasticOf(a) - plasticOf(b))
     .map(a => (a.members.some(m => m.strands === 1 && multi.has(m.yarn.id))
       ? { ...a, members: a.members.map(m => (m.strands === 1 && multi.has(m.yarn.id) ? { ...m, showStrands: true } : m)) }
       : a))
@@ -246,6 +251,7 @@ export function searchByGauge(args: {
   return out
     .sort((a, b) => GAUGE_GROUPS.indexOf(a.group) - GAUGE_GROUPS.indexOf(b.group)
       || SOURCE_RANK[a.alternative.source] - SOURCE_RANK[b.alternative.source]
+      || plasticOf(a.alternative) - plasticOf(b.alternative)
       || label(a.alternative).localeCompare(label(b.alternative), 'nb'))
     .filter((x, i, all) => all.findIndex(o => sameSuggestion(o.alternative, x.alternative)) === i)
 }

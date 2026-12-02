@@ -164,3 +164,24 @@ describe('search by gauge (whole catalogue)', () => {
     expect(ids(r).filter(i => i.endsWith(':peer'))).toHaveLength(1)
   })
 })
+
+describe('plastic', () => {
+  const half = yarn({ id: 'half', name: 'Halvt', fibers: [{ fiber: 'ull', percent: 50 }, { fiber: 'akryl', percent: 50 }] })
+  const most = yarn({ id: 'most', name: 'Mest plast', fibers: [{ fiber: 'ull', percent: 40 }, { fiber: 'polyamid', percent: 60 }] })
+  const some = yarn({ id: 'some', name: 'Litt', fibers: [{ fiber: 'ull', percent: 80 }, { fiber: 'nylon', percent: 20 }] })
+  const run = (cat: YarnRow[]) => rankAlternatives({
+    targetGauge: 22, targetFibre: 'ull', excludeYarnId: null, catalogue: cat, combos: [], swatches: [], patternAlternativeYarnIds: [],
+  }).map(a => a.members[0].yarn.id)
+
+  it('never suggests a yarn with more than 50 % plastic, and puts less plastic first within a source', () => {
+    expect(run([half, most, some, peerGynt])).toEqual(['peer-gynt', 'some', 'half'])
+  })
+
+  it('drops a combination when one of its yarns has more than 50 % plastic', () => {
+    const hits = searchByGauge({
+      query: { min: 22, max: 22 }, catalogue: [peerGynt, most], swatches: [],
+      combos: [{ source: 'drops', source_url: null, stitch_pattern: null, gauge_stitches_10cm: 22, gauge_rows_10cm: null, needle_mm: 4, note: null, members: [{ yarn_id: 'peer-gynt', strands: 1 }, { yarn_id: 'most', strands: 1 }] }],
+    })
+    expect(hits.map(h => h.alternative.members.map(m => m.yarn.id))).toEqual([['peer-gynt']])
+  })
+})

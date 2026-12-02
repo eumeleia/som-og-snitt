@@ -1,7 +1,7 @@
 // Garn → oppskrifter: hvilke oppskrifter et garn kan brukes til, og hvorfor. Brukt både av
 // «Alternativ» i Garnlager og av garnfilteret i Oppskrifter, så de gir samme treff.
 // Pure, testes uten database.
-import { rankAlternatives, type Alternative, type GaugeQuery, type RawCombo, type RawSwatch } from './yarn-alternatives'
+import { rankAlternatives, suggestable, type Alternative, type GaugeQuery, type RawCombo, type RawSwatch } from './yarn-alternatives'
 import { fibreFamily, formatFibers, formatRange, mainFibre, type YarnRow } from './yarns'
 
 export interface RecipeYarnLine {
@@ -71,9 +71,8 @@ export interface RecipeForYarn<R extends YarnRecipe = YarnRecipe> {
 const GAUGE_TOLERANCE = 1
 const num = (v: number | string | null | undefined) => (v === null || v === undefined || v === '' ? null : Number(v))
 
-// Discontinued yarns are never offered as an alternative. Yarns with plastic are, with their
-// fibres shown beside them.
-export const suggestable = (y: YarnRow) => !y.discontinued
+// The same rule as the yarn suggestions: never discontinued, at most MAX_PLASTIC_PERCENT plastic.
+export { suggestable }
 
 export const yarnName = (y: Pick<YarnRow, 'brand' | 'name'>) => [y.brand, y.name].filter(Boolean).join(' ')
 
