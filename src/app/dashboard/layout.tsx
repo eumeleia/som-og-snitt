@@ -10,9 +10,11 @@ import { SidebarContent } from './_shared/DashboardNav'
 import { MobileBottomBar, ModeRouteSync, ModeTabs } from './_shared/ModeNav'
 import { isMode, syncModeFromUser } from '@/lib/mode'
 import { runOfflineSync } from '@/app/strikk/_lib/project-bundle'
+import { useMarkInApp } from '@/lib/in-app-history'
 
 export default function DashboardLayout({ children }: { children: React.ReactNode }) {
   const menuRef = useRef<HTMLDivElement>(null)
+  useMarkInApp()
 
   const [userName, setUserName]     = useState<string>('Min konto')
   const [menuOpen, setMenuOpen]     = useState(false)

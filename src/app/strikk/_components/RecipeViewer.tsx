@@ -8,12 +8,12 @@ import { supabase } from '@/lib/supabase'
 import { RECIPE_SELECT, type KnitRecipe } from '../_lib/recipes'
 import { renderThumbnail, uploadThumbnail } from '../_lib/thumbnail'
 import { RatingSheet, StarIcon, saveRecipePatch, type RatingPatch } from './RecipeRating'
-import { StitchCalculatorSheet } from './StitchCalculator'
 import { useSavePosition } from './readingPosition'
 import { DriveAuthExpiredError, downloadPdf } from '../_lib/drive'
 import type { Project } from '../_lib/projects'
 import PdfViewer, { openPdf, type PageSize } from './PdfViewer'
 import DriveExpired from './DriveExpired'
+import { hasAppPageBehind } from '@/lib/in-app-history'
 
 type Status =
   | { kind: 'loading'; text: string }
@@ -58,7 +58,6 @@ export default function RecipeViewer({ id }: { id: string }) {
   const [attempt, setAttempt] = useState(0)
   const [startingProject, setStartingProject] = useState(false)
   const [ratingOpen, setRatingOpen] = useState(false)
-  const [calcOpen, setCalcOpen] = useState(false)
   const [placed, setPlaced] = useState(false)
   const box = useVisualViewportBox()
   const onPlaced = useCallback(() => setPlaced(true), [])
@@ -177,26 +176,18 @@ export default function RecipeViewer({ id }: { id: string }) {
             transformOrigin: '0 0',
           }}
         >
-          <Link
-            href="/strikk/oppskrifter"
-            aria-label="Tilbake til oppskriftene"
-            className="pointer-events-auto absolute left-3 flex items-center gap-1.5 h-11 pl-2.5 pr-3.5 rounded-full bg-white/95 border border-stone-300 shadow-md text-sm text-stone-700 max-w-[45%]"
+          <button
+            onClick={() => { if (hasAppPageBehind()) router.back(); else router.push('/strikk/oppskrifter') }}
+            aria-label="Tilbake"
+            className="pointer-events-auto absolute left-3 h-11 w-11 rounded-full bg-white/95 border border-stone-300 shadow-md flex items-center justify-center text-stone-700"
             style={{ top: 'calc(env(safe-area-inset-top) + 12px)' }}
           >
-            <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0" fill="none" stroke="currentColor" strokeWidth={2}
+            <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2}
               strokeLinecap="round" strokeLinejoin="round">
               <path d="M15 19l-7-7 7-7" />
             </svg>
-            <span className="truncate">{recipe?.title ?? 'Oppskrifter'}</span>
-          </Link>
+          </button>
           <div className="absolute right-3 flex items-center gap-2" style={{ top: 'calc(env(safe-area-inset-top) + 12px)' }}>
-            <button
-              onClick={() => setCalcOpen(true)}
-              aria-label="Øke/felle-kalkulator"
-              className="pointer-events-auto h-11 w-11 rounded-full bg-white/95 border border-stone-300 shadow-md flex items-center justify-center text-lg text-stone-700"
-            >
-              ±
-            </button>
             <button
               onClick={() => setRatingOpen(true)}
               aria-label={recipe?.rating ? `${recipe.rating} stjerner${recipe.favorite ? ', favoritt' : ''}. Endre` : 'Stjerner og favoritt'}
@@ -217,7 +208,6 @@ export default function RecipeViewer({ id }: { id: string }) {
         </div>
       )}
 
-      {calcOpen && <StitchCalculatorSheet onClose={() => setCalcOpen(false)} />}
       {ratingOpen && recipe && (
         <RatingSheet recipe={recipe} onChange={patch => void changeRating(patch)} onClose={() => setRatingOpen(false)} />
       )}
