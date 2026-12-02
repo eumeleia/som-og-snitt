@@ -1,7 +1,7 @@
 // Garnalternativer: hvilke garn (eller garn holdt sammen) gir en bestemt strikkefasthet,
 // rangert etter hvor mye vi stoler på kilden. Pure, ingen imports utenom typene fra yarns.ts,
 // så den kan testes uten database.
-import { fibreFamily, mainFibre, plasticPercent, type YarnRow } from './yarns'
+import { fibreFamily, isEffectYarn, mainFibre, plasticPercent, type YarnRow } from './yarns'
 
 export const ALT_SOURCES = ['own_swatch', 'skaberglaede', 'pattern', 'drops', 'yarn_info', 'same_gauge', 'same_thickness'] as const
 export type AltSource = typeof ALT_SOURCES[number]
@@ -53,11 +53,13 @@ function gaugeMatches(a: number | null, b: number | null): boolean {
 }
 
 // Utgått garn blir aldri foreslått, uansett kilde, og heller ikke garn med mer enn
-// MAX_PLASTIC_PERCENT plast (Marias valg 2026-12-02). Garn med mindre plast foreslås, med
+// MAX_PLASTIC_PERCENT plast (Marias valg 2026-12-02), unntatt effektgarn (glitter, paljetter,
+// skimmer), som nesten alltid er plast. Garn med mindre plast foreslås, med
 // fibersammensetningen vist, men etter garn med mindre plast fra samme kilde. Ukjent fiber
 // stoppes ikke. Originalgarnet i en oppskrift og garn på lager vises uansett.
 export const MAX_PLASTIC_PERCENT = 50
-export const suggestable = (y: YarnRow) => !y.discontinued && (plasticPercent(y.fibers) ?? 0) <= MAX_PLASTIC_PERCENT
+export const suggestable = (y: YarnRow) =>
+  !y.discontinued && ((plasticPercent(y.fibers) ?? 0) <= MAX_PLASTIC_PERCENT || isEffectYarn(y))
 // The most plastic in any member of a suggestion; unknown counts as none.
 const plasticOf = (a: Alternative) => Math.max(0, ...a.members.map(m => plasticPercent(m.yarn.fibers) ?? 0))
 

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { supabase } from '@/lib/supabase'
 import { COMBO_SELECT, SWATCH_SELECT, comboFromRow, swatchFromRow, type ComboRow, type SwatchRow } from '../_lib/combos'
@@ -15,6 +15,7 @@ import {
 import type { StashRow } from '../_lib/stash'
 import YarnFavoriteStar from './YarnFavoriteStar'
 import { compareFabric, type FabricMember } from '../_lib/fabric'
+import { readQuery, writeQuery } from '../_lib/url-query'
 import { MAX_STRANDS, MAX_YARNS, RULE_TEXT, estimateGauge, matchingSwatches, parseNeedle } from '../_lib/gauge-calc'
 
 const SOURCE_LABEL: Record<Alternative['source'], string> = {
@@ -323,21 +324,20 @@ function RecipeHitList({ hits, byPair, onOpenPair }: {
 
 type Goal = 'yarn' | 'recipes' | 'calc'
 type SearchBy = 'yarn' | 'gauge'
+// In the address: ?finn=oppskrifter|kalkulator&sok=fasthet&t1=<id>&t2=<id>&fasthet=…&parfasthet=…,
+// and from a recipe &pair=…&recipe=…&group=…. The defaults (Finn garn, søk på garn) are left out.
+const GOAL_PARAM: Record<Goal, string | null> = { yarn: null, recipes: 'oppskrifter', calc: 'kalkulator' }
 
 // «Alternativ»: finn garn (alternativer til et garn, et par eller en strikkefasthet), finn
 // oppskrifter (hva garnet, paret eller strikkefastheten kan brukes til), eller kalkulatoren
 // (anslått strikkefasthet for garn strikket sammen). Tråd 2 er følgetråden; uten den er det
 // et søk på ett garn. Oppskriftstreffene deles i originalgarn, oppskriftens eget alternativ
 // og forslag fra appen (yarn-recipes.ts, samme regel som garnfilteret i Oppskrifter).
-export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAdded, initialPair, pairRecipeId, pairGroup }: {
+export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAdded }: {
   yarns: YarnRow[]
   stash: StashRow[] | null
   onYarnUpdated: (yarnId: string, patch: { favorite?: boolean | null; price_per_skein?: number | null }) => void
   onYarnAdded: (yarn: YarnRow) => void
-  // From a recipe: the pair as «id,idx2», the recipe whose gauge to use, and its colour.
-  initialPair?: string | null
-  pairRecipeId?: string | null
-  pairGroup?: string | null
 }) {
   const [goal, setGoal] = useState<Goal>('yarn')
   const [by, setBy] = useState<SearchBy>('yarn')
@@ -368,21 +368,46 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
     return () => { cancelled = true }
   }, [])
 
+  // The search comes back from the address once the catalogue is in (the threads are ids).
+  const restored = useRef(false)
+  // Set in the render after the restore, so the address is never written from the empty
+  // defaults first (which would drop the pair from it).
+  const [ready, setReady] = useState(false)
   useEffect(() => {
-    const members = parsePair(initialPair ?? null)
-    if (members.length < 2) return
-    // The link arrives with the page; the pair is shown from it once.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setGoal('yarn')
-    setBy('yarn')
-    setLinked({ members, recipeId: pairRecipeId ?? null, group: pairGroup ?? null })
-  }, [initialPair, pairRecipeId, pairGroup])
+    if (restored.current || yarns.length === 0) return
+    restored.current = true
+    const q = readQuery()
+    const find = (id: string | null) => (id ? yarns.find(y => y.id === id) ?? null : null)
+    const goalParam = q.get('finn')
+    /* eslint-disable react-hooks/set-state-in-effect -- read from the address once, after the first render */
+    setGoal(goalParam === 'oppskrifter' ? 'recipes' : goalParam === 'kalkulator' ? 'calc' : 'yarn')
+    setBy(q.get('sok') === 'fasthet' ? 'gauge' : 'yarn')
+    setThread1(find(q.get('t1')))
+    const t2 = find(q.get('t2'))
+    setThread2(t2)
+    setShowThread2(!!t2)
+    setGauge(q.get('fasthet') ?? '')
+    setPairGaugeInput(q.get('parfasthet') ?? '')
+    const members = parsePair(q.get('pair'))
+    if (members.length >= 2) setLinked({ members, recipeId: q.get('recipe'), group: q.get('group') })
+    setReady(true)
+    /* eslint-enable react-hooks/set-state-in-effect */
+  }, [yarns])
+
+  useEffect(() => {
+    if (!ready) return
+    writeQuery({
+      finn: GOAL_PARAM[goal], sok: by === 'gauge' ? 'fasthet' : null,
+      t1: thread1?.id ?? null, t2: thread2?.id ?? null, fasthet: gauge, parfasthet: pairGaugeInput,
+      pair: linked ? formatPair(linked.members) : null, recipe: linked?.recipeId ?? null, group: linked?.group ?? null,
+    })
+  }, [ready, goal, by, thread1, thread2, gauge, pairGaugeInput, linked])
 
   function openPair(members: PairMember[], recipeId: string, group: number) {
     setLinked({ members, recipeId, group: String(group) })
     setGoal('yarn')
     setBy('yarn')
-    // Kept in the address, so a reload or the back button shows the same pair.
+    // A new history entry, so the back button returns to the recipe list it came from.
     window.history.pushState(null, '', `/strikk/garnlager?tab=alternativ&pair=${formatPair(members)}&recipe=${recipeId}&group=${group}`)
   }
 

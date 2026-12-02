@@ -78,6 +78,14 @@ export function plasticPercent(fibers: Fiber[]): number | null {
   return sum
 }
 
+// Effect yarn: glitter, sequins, metallic or reflective thread. Known from a metallic fibre,
+// or, since the catalogue has no field for it, from words in the name. A rule of thumb.
+const EFFECT_FIBRE = /metall|lurex|glassperl|stellina/i
+const EFFECT_NAME = /glitter|paljett|paillette|sequin|lurex|sparkl|bling|metallic|metallisk|shimmer|skimmer|glimmer/i
+export function isEffectYarn(y: { name?: string | null; fibers: Fiber[] }): boolean {
+  return y.fibers.some(f => EFFECT_FIBRE.test(f.fiber)) || EFFECT_NAME.test(y.name ?? '')
+}
+
 // null when the fibre content is not known.
 export function hasPlastic(fibers: Fiber[]): boolean | null {
   if (fibers.length === 0) return null

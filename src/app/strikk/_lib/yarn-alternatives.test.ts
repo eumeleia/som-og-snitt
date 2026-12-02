@@ -177,6 +177,13 @@ describe('plastic', () => {
     expect(run([half, most, some, peerGynt])).toEqual(['peer-gynt', 'some', 'half'])
   })
 
+  it('keeps effect yarn (glitter, sequins, metallic) whatever its plastic', () => {
+    const glitter = yarn({ id: 'glitter', name: 'Glitter', fibers: [{ fiber: 'polyester', percent: 100 }] })
+    const lurex = yarn({ id: 'lurex', name: 'Tråd', fibers: [{ fiber: 'ull', percent: 30 }, { fiber: 'metallisk polyester', percent: 70 }] })
+    const hits = searchByGauge({ query: { min: 22, max: 22 }, catalogue: [glitter, lurex, most], combos: [], swatches: [] })
+    expect(hits.map(h => h.alternative.members[0].yarn.id).sort()).toEqual(['glitter', 'lurex'])
+  })
+
   it('drops a combination when one of its yarns has more than 50 % plastic', () => {
     const hits = searchByGauge({
       query: { min: 22, max: 22 }, catalogue: [peerGynt, most], swatches: [],

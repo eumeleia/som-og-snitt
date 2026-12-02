@@ -1,10 +1,10 @@
 // Uttrykket i stoffet: hva et bytte gjør med plagget ved samme strikkefasthet. Regnet ut fra
 // katalogen (løpelengde, nøstevekt og fiber), ikke målt. Pure, testes uten database.
 // Brukt av alternativkortene i «Alternativ» og av garnskillen, så de sier det samme.
-import { fibreFamily, mainFibre, type YarnRow } from './yarns'
+import { fibreFamily, isEffectYarn, mainFibre, type YarnRow } from './yarns'
 
 export interface FabricMember {
-  yarn: Pick<YarnRow, 'fibers' | 'meterage_m' | 'skein_weight_g'>
+  yarn: Pick<YarnRow, 'fibers' | 'meterage_m' | 'skein_weight_g'> & { name?: string | null }
   strands: number
 }
 
@@ -15,7 +15,6 @@ const TRAIT_SHARE = 20
 
 const ELASTIC = new Set(['ull', 'merinoull', 'kasjmir'])
 const DRAPEY = new Set(['alpakka', 'silke', 'bomull', 'lin', 'viskose'])
-const METALLIC = /metall|lurex|glassperl|stellina/i
 
 // Grams per 100 m of knitting with every strand: the strands' weights added up. The same as
 // comparing the combined meterage L1·L2/(L1+L2) of a pair with a single yarn.
@@ -35,7 +34,7 @@ function traits(members: FabricMember[]) {
   const main = members[0] ? mainFibre(members[0].yarn.fibers) : null
   return {
     halo: share(f => fibreFamily(f) === 'mohair'),
-    sheen: members.some(m => m.yarn.fibers.some(f => METALLIC.test(f.fiber))) ||
+    sheen: members.some(m => isEffectYarn(m.yarn)) ||
       share(f => ['silke', 'viskose'].includes(fibreFamily(f))),
     elastic: main === null ? null : ELASTIC.has(main) ? true : DRAPEY.has(main) ? false : null,
   }

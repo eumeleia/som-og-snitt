@@ -40,8 +40,10 @@ describe('compareFabric', () => {
     expect(compareFabric([MERINO], [m([['merinoull', 100]], 140, 50)]).notes).toEqual(['ca. 25 % lettere stoff'])
   })
 
-  it('counts metallic thread as sheen whatever its share', () => {
+  it('counts metallic thread and glitter yarn as sheen whatever the share', () => {
     const metallic = m([['ull', 95], ['metallisk polyester', 5]], 105, 50)
     expect(compareFabric([MERINO], [metallic]).notes).toEqual(['med glans'])
+    const bling: FabricMember = { yarn: { name: 'Bling', fibers: [{ fiber: 'polyester', percent: 100 }], meterage_m: 105, skein_weight_g: 50 }, strands: 1 }
+    expect(compareFabric([MERINO], [bling]).notes).toEqual(['med glans'])
   })
 })
