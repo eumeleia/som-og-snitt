@@ -129,13 +129,31 @@ export async function main(argv, env) {
   }
   // Each strand of an alternative needs the metres of the strand it replaces (the main strand's
   // when the counts differ).
+  function skeinCount(metres, yarn) {
+    return yarn.meterage_m ? Math.ceil(metres / Number(yarn.meterage_m)) : null
+  }
+  function skeinLabel(count, yarn) {
+    return count === null ? `? nøster ${label(yarn)}` : `${count} nøster ${label(yarn)}`
+  }
+  // need: { size, perColour: [{ group, lines }, …] }, one metresNeeded() result per colour in
+  // the section. One colour: the plain skein count, as before. Several (merged because they
+  // use the same yarn): one count per colour, each rounded up on its own since every colour is
+  // bought separately, then the total across colours.
   function skeinsText(need, alt) {
-    if (!need || need.error) return ''
-    const parts = alt.members.map((m, i) => {
-      const metres = (need.lines[i] ?? need.lines[0]).metres * m.strands
-      return m.yarn.meterage_m ? `${Math.ceil(metres / Number(m.yarn.meterage_m))} nøster ${label(m.yarn)}` : `? nøster ${label(m.yarn)}`
-    })
-    return `\n      str. ${need.size}: ${parts.join(' + ')}`
+    if (!need) return ''
+    if (need.perColour.length === 1) {
+      const lines = need.perColour[0].lines
+      const parts = alt.members.map((m, i) => skeinLabel(skeinCount((lines[i] ?? lines[0]).metres * m.strands, m.yarn), m.yarn))
+      return `\n      str. ${need.size}: ${parts.join(' + ')}`
+    }
+    const perColour = need.perColour.map(({ group, lines }) => ({
+      group,
+      skeins: alt.members.map((m, i) => skeinCount((lines[i] ?? lines[0]).metres * m.strands, m.yarn)),
+    }))
+    const colourParts = perColour.map(({ group, skeins }) => `farge ${group}: ${alt.members.map((m, i) => skeinLabel(skeins[i], m.yarn)).join(' + ')}`)
+    const totals = alt.members.map((m, i) => (perColour.some(({ skeins }) => skeins[i] === null) ? null : perColour.reduce((sum, { skeins }) => sum + skeins[i], 0)))
+    const totalText = totals.length === 1 ? (totals[0] === null ? '?' : `${totals[0]}`) + ' totalt' : `${alt.members.map((m, i) => skeinLabel(totals[i], m.yarn)).join(' + ')} totalt`
+    return `\n      str. ${need.size}: ${colourParts.join(' · ')} (${totalText})`
   }
 
   function printAlternatives(list, original, need, target = null) {
@@ -245,16 +263,17 @@ export async function main(argv, env) {
         // The pattern's own alternatives: for the whole colour (with strands), or for one thread.
         const pattern = patternAltsForColour(r, representativeGroup)
         const original = members(pair)
-        let need = null
+        const perColourNeeds = []
         console.log(`${r.title}, ${headerLabel}: ${original.map(m => label(m.yarn) + strandText(m)).join(' + ')} · ${recipeGauge} m/10 cm`)
         if (opt('str')) {
           for (const g of groups) {
             const n = metresNeeded(r, g, opt('str'))
             const tag = groups.length > 1 ? ` (farge ${g})` : ''
             if (n.error) console.log(n.error + tag)
-            else { console.log(`Originalen i str. ${n.size}${tag}: ${n.lines.map(l => l.text).join(' + ')}`); need = need ?? n }
+            else { console.log(`Originalen i str. ${n.size}${tag}: ${n.lines.map(l => l.text).join(' + ')}`); perColourNeeds.push({ group: g, lines: n.lines, size: n.size }) }
           }
         }
+        const need = perColourNeeds.length ? { size: perColourNeeds[0].size, perColour: perColourNeeds } : null
         if (pair.length === 1 && pair[0].strands === 1) {
           const y = byId.get(pair[0].yarnId)
           printAlternatives(rankAlternatives({ targetGauge: recipeGauge, targetFibre: mainFibre(y.fibers), targetYarn: y, excludeYarnId: y.id, catalogue: yarns, combos, swatches, patternAlternativeYarnIds: [], patternAlternatives: pattern.whole, original, owned }), original, need, recipeGauge)
