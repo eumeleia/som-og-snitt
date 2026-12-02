@@ -18,7 +18,7 @@ import StashRowEditor from './StashRowEditor'
 
 const TABS = ['lager', 'strikke', 'alternativ'] as const
 type Tab = typeof TABS[number]
-const TAB_LABEL: Record<Tab, string> = { lager: 'Lager', strikke: 'Hva vil du strikke nå', alternativ: 'Alternativt garn' }
+const TAB_LABEL: Record<Tab, string> = { lager: 'Lager', strikke: 'Hva vil du strikke nå', alternativ: 'Alternativ' }
 
 const SORTS = ['navn', 'mengde', 'nylig'] as const
 type Sort = typeof SORTS[number]
@@ -86,7 +86,7 @@ export default function GarnlagerList() {
 
   const [addOpen, setAddOpen] = useState(false)
   const [addNotice, setAddNotice] = useState<string | null>(null)
-  // A link from a recipe opens «Finn alternativt garn» on a pair: ?tab=alternativ&pair=…&recipe=…
+  // A link from a recipe opens «Alternativ» on a pair: ?tab=alternativ&pair=…&recipe=…
   const [link, setLink] = useState<{ pair: string | null; recipe: string | null; group: string | null }>({ pair: null, recipe: null, group: null })
 
   useEffect(() => {

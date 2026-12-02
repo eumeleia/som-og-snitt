@@ -34,7 +34,7 @@ import { fetchProjectBundle, OFFLINE_EVENT, ProjectMissingError } from '../_lib/
 import { formatPair, type PairMember } from '../_lib/yarn-recipes'
 
 // Colours knitted with a carry-along yarn whose yarns are all in the catalogue, as pairs
-// «Finn alternativt garn» can look up.
+// «Alternativ» can look up.
 function heldTogetherPairs(extraction: ExtractionData): { group: number; label: string | null; members: PairMember[] }[] {
   const groups = [...new Set(extraction.yarn_lines.map(l => l.color_group))]
   return groups.flatMap(group => {

@@ -77,7 +77,7 @@ describe('yarn filter', () => {
     const res = applyFilter([uses, alternative, sameGauge, noGauge], f({ yarnIds: ['merino'] }), YARNS)
     expect(res.map(r => [r.recipe.title, r.yarnHits[0].hits[0].source])).toEqual([['Alternativ', 'pattern'], ['Bruker', 'recommended'], ['Samme fasthet', 'same_gauge']])
   })
-  it('gives the same recipes as «Finn alternativt garn»', () => {
+  it('gives the same recipes as «Alternativ»', () => {
     const all = [uses, alternative, sameGauge, noGauge, goneAlt]
     const fromFilter = applyFilter(all, f({ yarnIds: ['merino'] }), YARNS).map(r => r.recipe.id).sort()
     const fromGarnlager = recipesForYarn(all, 'merino', { catalogue, combos: [], swatches: [] }).map(r => r.recipe.id).sort()

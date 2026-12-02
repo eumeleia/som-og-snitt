@@ -182,7 +182,7 @@ export function rankAlternatives(args: {
       : a))
 }
 
-// ── Søk på strikkefasthet (Garnlager › Alternativt garn › Strikkefasthet) ─────────────
+// ── Søk på strikkefasthet (Garnlager › Alternativ › Strikkefasthet) ─────────────
 // The whole catalogue, whatever the fibre: every yarn that is not discontinued and whose gauge
 // (a single value or a range) lies within ±1 stitch of the search, plus Maria's swatches and
 // the combination tables at that gauge.

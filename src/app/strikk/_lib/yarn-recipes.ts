@@ -1,7 +1,7 @@
 // Garn → oppskrifter: hvilke oppskrifter et garn kan brukes til, og hvorfor. Brukt både av
-// «Finn alternativt garn» i Garnlager og av garnfilteret i Oppskrifter, så de gir samme treff.
+// «Alternativ» i Garnlager og av garnfilteret i Oppskrifter, så de gir samme treff.
 // Pure, testes uten database.
-import { rankAlternatives, type Alternative, type RawCombo, type RawSwatch } from './yarn-alternatives'
+import { rankAlternatives, type Alternative, type GaugeQuery, type RawCombo, type RawSwatch } from './yarn-alternatives'
 import { fibreFamily, formatFibers, formatRange, mainFibre, type YarnRow } from './yarns'
 
 export interface RecipeYarnLine {
@@ -44,7 +44,7 @@ export const HIT_GROUP: Record<HitSource, HitGroup> = {
   own_swatch: 'alternatives', skaberglaede: 'alternatives', drops: 'alternatives', yarn_info: 'alternatives', same_gauge: 'alternatives',
 }
 export const HIT_GROUP_LABEL: Record<HitGroup, string> = {
-  recommended: 'Anbefalt garn', pattern: 'Oppskriftens eget alternativ', alternatives: 'Fra garnalternativene',
+  recommended: 'Originalgarn', pattern: 'Oppskriftens eget alternativ', alternatives: 'Forslag fra appen',
 }
 export const HIT_SOURCE_LABEL: Record<HitSource, string> = {
   recommended: 'Oppskriftens garn', pattern: 'Oppskriftens eget alternativ', own_swatch: 'Egen strikkeprøve',
@@ -187,15 +187,101 @@ export function parsePair(param: string | null): PairMember[] {
 }
 export const formatPair = (members: PairMember[]) => members.map(m => (m.strands > 1 ? `${m.yarnId}x${m.strands}` : m.yarnId)).join(',')
 
+export interface SourcedGauge { value: number; source: HitSource }
+
 // The pair's gauge from the combination tables: a swatch or combination of exactly these
 // yarns. Maria's own swatch first.
-export function pairGauge(members: PairMember[], combos: RawCombo[], swatches: RawSwatch[]): number | null {
+export function pairGaugeWithSource(members: PairMember[], combos: RawCombo[], swatches: RawSwatch[]): SourcedGauge | null {
   const key = memberKey(members)
   const same = (ms: { yarn_id: string | null; strands: number }[]) =>
     ms.every(m => m.yarn_id) && memberKey(ms.map(m => ({ yarnId: m.yarn_id!, strands: m.strands }))) === key
-  for (const s of swatches) if (s.gauge_stitches_10cm !== null && same(s.members)) return s.gauge_stitches_10cm
-  for (const c of combos) if (c.gauge_stitches_10cm !== null && same(c.members)) return c.gauge_stitches_10cm
+  for (const s of swatches) if (s.gauge_stitches_10cm !== null && same(s.members)) return { value: s.gauge_stitches_10cm, source: 'own_swatch' }
+  for (const c of combos) if (c.gauge_stitches_10cm !== null && same(c.members)) return { value: c.gauge_stitches_10cm, source: c.source }
   return null
+}
+export const pairGauge = (members: PairMember[], combos: RawCombo[], swatches: RawSwatch[]): number | null =>
+  pairGaugeWithSource(members, combos, swatches)?.value ?? null
+
+// Members matched one-to-one onto a colour's lines, each either the line's own yarn (same
+// strands) or a yarn the pattern names as that line's alternative. Brute force: a colour has
+// at most a handful of lines.
+function matchesLines(members: PairMember[], lines: RecipeYarnLine[], alts: RecipeYarnAlternative[]): 'own' | 'pattern' | null {
+  if (members.length !== lines.length) return null
+  const fits = (m: PairMember, l: RecipeYarnLine): 'own' | 'pattern' | null => {
+    if ((l.strands ?? 1) !== m.strands) return null
+    if (l.yarn_id === m.yarnId) return 'own'
+    return alts.some(a => a.source === 'pattern' && a.yarn_id === m.yarnId && a.yarn_line_id === l.id) ? 'pattern' : null
+  }
+  let best: 'own' | 'pattern' | null = null
+  const walk = (i: number, used: Set<number>, viaPattern: boolean) => {
+    if (i === members.length) { if (!viaPattern) best = 'own'; else if (best === null) best = 'pattern'; return }
+    lines.forEach((l, j) => {
+      if (used.has(j)) return
+      const f = fits(members[i], l)
+      if (f) walk(i + 1, new Set(used).add(j), viaPattern || f === 'pattern')
+    })
+  }
+  walk(0, new Set(), false)
+  return best
+}
+
+// Recipes a pair (tråd 1 + tråd 2) can be used for: a colour knitted with exactly these yarns,
+// a colour the pattern lets them replace, or — when the pair's gauge is known — any colour
+// within one stitch per 10 cm with tråd 1's main fibre.
+export function recipesForPair<R extends YarnRecipe>(recipes: R[], members: PairMember[], ctx: YarnContext, gauge: SourcedGauge | null): RecipeForYarn<R>[] {
+  const yarns = members.map(m => ctx.catalogue.get(m.yarnId))
+  if (members.length < 2 || yarns.some(y => !y)) return []
+  const usable = yarns.every(y => suggestable(y!))
+  const fibre = mainFibre(yarns[0]!.fibers)
+  const out: RecipeForYarn<R>[] = []
+  for (const recipe of recipes) {
+    if (recipe.is_collection) continue
+    const recipeGauge = num(recipe.gauge_stitches_10cm)
+    const hits: RecipeHit[] = []
+    for (const { group, lines } of groupsOf(recipe)) {
+      const heldTogether = lines.length > 1 || lines.some(l => (l.strands ?? 1) > 1)
+      const base = { colorGroup: group, instead: lines.map(l => lineLabel(l, ctx.catalogue)), heldTogether, with: [] as string[] }
+      const ids = new Set(lines.map(l => l.id))
+      const match = matchesLines(members, lines, recipe.strikk_yarn_alternative.filter(a => a.yarn_line_id && ids.has(a.yarn_line_id)))
+      if (match === 'own') { hits.push({ ...base, source: 'recommended', instead: [] }); continue }
+      if (!usable) continue
+      if (match === 'pattern') hits.push({ ...base, source: 'pattern' })
+      if (gauge && recipeGauge !== null && Math.abs(gauge.value - recipeGauge) <= GAUGE_TOLERANCE && fibre === groupFibre(lines, ctx.catalogue)) {
+        hits.push({ ...base, source: gauge.source })
+      }
+    }
+    if (hits.length) {
+      hits.sort((a, b) => HIT_SOURCES.indexOf(a.source) - HIT_SOURCES.indexOf(b.source))
+      out.push({ recipe, hits, best: hits[0] })
+    }
+  }
+  return out.sort((a, b) =>
+    HIT_SOURCES.indexOf(a.best.source) - HIT_SOURCES.indexOf(b.best.source) ||
+    a.recipe.title.localeCompare(b.recipe.title, 'nb', { sensitivity: 'base' }))
+}
+
+// ── Gauge → recipes ─────────────────────────────────────────────────────────────────
+
+export type RecipeGaugeGroup = 'equal' | 'near'
+export interface RecipeForGauge<R extends YarnRecipe = YarnRecipe> { recipe: R; group: RecipeGaugeGroup; gauge: number }
+
+// Recipes knitted at the searched gauge (inside the range), then within one stitch of it.
+export function recipesForGauge<R extends YarnRecipe>(recipes: R[], q: GaugeQuery): RecipeForGauge<R>[] {
+  const out: RecipeForGauge<R>[] = []
+  for (const recipe of recipes) {
+    const g = num(recipe.gauge_stitches_10cm)
+    if (recipe.is_collection || g === null) continue
+    if (g >= q.min && g <= q.max) out.push({ recipe, group: 'equal', gauge: g })
+    else if (g >= q.min - GAUGE_TOLERANCE && g <= q.max + GAUGE_TOLERANCE) out.push({ recipe, group: 'near', gauge: g })
+  }
+  return out.sort((a, b) => (a.group === b.group ? 0 : a.group === 'equal' ? -1 : 1) ||
+    a.recipe.title.localeCompare(b.recipe.title, 'nb', { sensitivity: 'base' }))
+}
+
+// The recipe's yarns per colour, «Puno + Silk Mohair · Sunday», for a line under a hit. Colours
+// in the same yarn are named once.
+export function recipeYarnSummary(r: YarnRecipe, catalogue: Map<string, YarnRow>): string {
+  return [...new Set(groupsOf(r).map(({ lines }) => lines.map(l => lineLabel(l, catalogue)).join(' + ')))].join(' · ')
 }
 
 // Alternatives to the pair as a whole: other thread combinations and single yarns at the

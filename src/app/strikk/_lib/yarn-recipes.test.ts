@@ -2,8 +2,8 @@ import { describe, it, expect } from 'vitest'
 import { normalizeYarn, type YarnRow } from './yarns'
 import type { RawCombo, RawSwatch } from './yarn-alternatives'
 import {
-  factDiffs, formatPair, pairAlternatives, pairGauge, parsePair, recipeHitsForYarn, recipesForYarn,
-  type YarnContext, type YarnRecipe,
+  factDiffs, formatPair, pairAlternatives, pairGauge, pairGaugeWithSource, parsePair, recipeHitsForYarn, recipesForGauge,
+  recipesForPair, recipesForYarn, recipeYarnSummary, type YarnContext, type YarnRecipe,
 } from './yarn-recipes'
 
 const yarn = (id: string, name: string, data: Record<string, unknown> = {}, extra: Partial<YarnRow> = {}): YarnRow => ({
@@ -130,5 +130,69 @@ describe('factDiffs', () => {
     expect([...factDiffs(MERINO, COTTON)]).toEqual(['fibre'])
     const unknown = yarn('u', 'Ukjent', { meterage_m: null, fibers: [] })
     expect([...factDiffs(MERINO, unknown)]).toEqual([])
+  })
+})
+
+describe('recipesForPair', () => {
+  const PAIR = [{ yarnId: 'alpaca', strands: 1 }, { yarnId: 'mohair', strands: 1 }]
+
+  it('finds a colour knitted with exactly the pair, in any order, as the original yarn', () => {
+    const r = recipe('Par', [{ yarn_id: 'mohair' }, { yarn_id: 'alpaca' }], { gauge_stitches_10cm: 17 })
+    expect(recipesForPair([r], PAIR, ctx(), null).map(x => [x.recipe.title, x.best.source, x.best.instead])).toEqual([['Par', 'recommended', []]])
+  })
+
+  it('counts a pair the pattern names as alternative for the lines, but not a different number of strands', () => {
+    const r = recipe('Nevner', [{ yarn_id: 'thick' }, { yarn_id: 'mohair' }], { gauge_stitches_10cm: 17 })
+    r.strikk_yarn_alternative = [{ yarn_line_id: r.strikk_yarn_line[0].id, color_group: 0, yarn_id: 'alpaca', source: 'pattern' }]
+    expect(recipesForPair([r], PAIR, ctx(), null).map(x => x.best.source)).toEqual(['pattern'])
+    const doubled = recipe('Dobbel', [{ yarn_id: 'alpaca', strands: 2 }, { yarn_id: 'mohair' }], { gauge_stitches_10cm: 17 })
+    expect(recipesForPair([doubled], PAIR, ctx(), null)).toEqual([])
+  })
+
+  it('with a known gauge, takes colours within one stitch and with tråd 1\'s main fibre, labelled with where the gauge came from', () => {
+    const single = recipe('Enkelt', [{ yarn_id: 'thick' }], { gauge_stitches_10cm: 16 })
+    const far = recipe('Langt unna', [{ yarn_id: 'thick' }], { gauge_stitches_10cm: 22 })
+    const wool = recipe('Ull', [{ yarn_id: 'merino' }], { gauge_stitches_10cm: 17 })
+    const g = { value: 17, source: 'skaberglaede' as const }
+    expect(recipesForPair([single, far, wool], PAIR, ctx(), g).map(x => [x.recipe.title, x.best.source, x.best.instead])).toEqual([
+      ['Enkelt', 'skaberglaede', ['Garn Tykk Alpakka']],
+    ])
+    expect(recipesForPair([single], PAIR, ctx(), null)).toEqual([])
+  })
+
+  it('offers nothing from a discontinued yarn except where the recipe already uses it', () => {
+    const own = recipe('Bruker', [{ yarn_id: 'gone' }, { yarn_id: 'mohair' }], { gauge_stitches_10cm: 22 })
+    const other = recipe('Annen', [{ yarn_id: 'merino' }], { gauge_stitches_10cm: 22 })
+    const pair = [{ yarnId: 'gone', strands: 1 }, { yarnId: 'mohair', strands: 1 }]
+    expect(recipesForPair([own, other], pair, ctx(), { value: 22, source: 'same_gauge' }).map(x => x.recipe.title)).toEqual(['Bruker'])
+  })
+
+  it('tells where the pair\'s gauge came from: own swatch before the combination tables', () => {
+    const combo: RawCombo = { source: 'drops', source_url: null, stitch_pattern: null, gauge_stitches_10cm: 18, gauge_rows_10cm: null, needle_mm: null, note: null, members: [{ yarn_id: 'mohair', strands: 1 }, { yarn_id: 'alpaca', strands: 1 }] }
+    const swatch: RawSwatch = { gauge_stitches_10cm: 17, gauge_rows_10cm: null, needle_mm: 5, notes: null, members: [{ yarn_id: 'alpaca', strands: 1 }, { yarn_id: 'mohair', strands: 1 }] }
+    expect(pairGaugeWithSource(PAIR, [combo], [])).toEqual({ value: 18, source: 'drops' })
+    expect(pairGaugeWithSource(PAIR, [combo], [swatch])).toEqual({ value: 17, source: 'own_swatch' })
+    expect(pairGaugeWithSource(PAIR, [], [])).toBeNull()
+  })
+})
+
+describe('recipesForGauge', () => {
+  it('puts recipes at the gauge first and those within one stitch after, skipping collections and unknown gauge', () => {
+    const at = recipe('B på', [{ yarn_id: 'merino' }], { gauge_stitches_10cm: 22 })
+    const at2 = recipe('A på', [{ yarn_id: 'merino' }], { gauge_stitches_10cm: '21' })
+    const near = recipe('Nær', [{ yarn_id: 'merino' }], { gauge_stitches_10cm: 23 })
+    const far = recipe('Langt', [{ yarn_id: 'merino' }], { gauge_stitches_10cm: 25 })
+    const none = recipe('Ingen', [{ yarn_id: 'merino' }], { gauge_stitches_10cm: null })
+    const coll = recipe('Samling', [{ yarn_id: 'merino' }], { gauge_stitches_10cm: 22, is_collection: true })
+    expect(recipesForGauge([at, at2, near, far, none, coll], { min: 21, max: 22 }).map(x => [x.recipe.title, x.group])).toEqual([
+      ['A på', 'equal'], ['B på', 'equal'], ['Nær', 'near'],
+    ])
+  })
+
+  it('summarises the yarns per colour', () => {
+    const r = recipe('To farger', [{ yarn_id: 'alpaca' }, { yarn_id: 'mohair' }, { yarn_id: 'merino', group: 1, strands: 2 }])
+    expect(recipeYarnSummary(r, ctx().catalogue)).toBe('Garn Alpakka + Garn Silk Mohair · Garn Merino (2 tråder)')
+    const sameYarn = recipe('Tre farger', [{ yarn_id: 'merino' }, { yarn_id: 'merino', group: 1 }, { yarn_id: 'cotton', group: 2 }])
+    expect(recipeYarnSummary(sameYarn, ctx().catalogue)).toBe('Garn Merino · Garn Bomull')
   })
 })

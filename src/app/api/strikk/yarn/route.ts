@@ -6,7 +6,7 @@ const supabaseAdmin = createClient(
   process.env.SUPABASE_SERVICE_ROLE_KEY!,
 )
 
-// Et garn Maria skriver inn i «Finn alternativt garn» som ikke finnes i katalogen fra før.
+// Et garn Maria skriver inn i «Alternativ» som ikke finnes i katalogen fra før.
 // Lagt inn med status 'draft' («Ikke slått opp») — resten av feltene fylles ut senere med
 // scripts/strikk/yarns.mjs, som docs/strikk-innlesing.md punkt 6 beskriver.
 export async function POST(req: NextRequest) {

@@ -1,4 +1,4 @@
-// Strikkefasthetskalkulator (Garnlager › Alternativt garn › Kalkulator): an estimate of the
+// Strikkefasthetskalkulator (Garnlager › Alternativ › Kalkulator): an estimate of the
 // gauge of one to three catalogue yarns knitted together on a chosen needle, and Maria's own
 // swatches of the same yarns on the same needle. Pure, so every rule is tested.
 import type { RawSwatch } from './yarn-alternatives'

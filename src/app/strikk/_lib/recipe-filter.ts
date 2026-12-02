@@ -75,7 +75,7 @@ export const yarnLabel = (y: Pick<YarnRow, 'brand' | 'name' | 'discontinued'>) =
 
 // ── Yarn ────────────────────────────────────────────────────────────────────────────
 
-// How a recipe matches one catalogue yarn: the same rule as «Finn alternativt garn» in
+// How a recipe matches one catalogue yarn: the same rule as «Alternativ» in
 // Garnlager (yarn-recipes.ts), so both give the same recipes.
 export type YarnHit = RecipeHit
 

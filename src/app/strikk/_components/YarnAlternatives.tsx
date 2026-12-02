@@ -8,8 +8,9 @@ import { GAUGE_GROUPS, parseGaugeQuery, rankAlternatives, searchByGauge, strandT
 import { formatRange, mainFibre, spellingKey, type YarnRow } from '../_lib/yarns'
 import { RECIPE_FILTER_SELECT, type FilterRecipe } from '../_lib/recipe-filter'
 import {
-  FACT_FIELDS, FACT_LABEL, HIT_GROUP, HIT_GROUP_LABEL, HIT_SOURCE_LABEL, factDiffs, formatPair, pairAlternatives, pairGauge,
-  parsePair, recipesForYarn, yarnFacts, type HitGroup, type PairMember, type RecipeForYarn,
+  FACT_FIELDS, FACT_LABEL, HIT_GROUP, HIT_GROUP_LABEL, HIT_SOURCE_LABEL, factDiffs, formatPair, pairAlternatives, pairGaugeWithSource,
+  parsePair, recipeYarnSummary, recipesForGauge, recipesForPair, recipesForYarn, yarnFacts,
+  type HitGroup, type PairMember, type RecipeForYarn, type SourcedGauge,
 } from '../_lib/yarn-recipes'
 import type { StashRow } from '../_lib/stash'
 import YarnFavoriteStar from './YarnFavoriteStar'
@@ -267,10 +268,60 @@ function GaugeCalculator({ yarns, swatches, onSwatchSaved }: {
   )
 }
 
-// «Finn alternativt garn»: et garn, et par (hovedgarn og følgetråd), en strikkefasthet eller
-// kalkulatoren (anslått strikkefasthet for garn strikket sammen).
-// For et garn vises garnet som byttes ut, alternativene med forskjellene markert, og alle
-// oppskriftene garnet kan brukes til (yarn-recipes.ts, samme regel som garnfilteret).
+// Hits for a yarn or a pair, grouped by where they come from: the recipe's own yarn, the
+// recipe's own alternative, or a suggestion from the app (with its source).
+function RecipeHitList({ hits, byPair, onOpenPair }: {
+  hits: RecipeForYarn<FilterRecipe>[]
+  byPair: boolean
+  onOpenPair: (members: PairMember[], recipeId: string, group: number) => void
+}) {
+  const grouped = new Map<HitGroup, RecipeForYarn<FilterRecipe>[]>()
+  for (const r of hits) {
+    const g = HIT_GROUP[r.best.source]
+    grouped.set(g, [...(grouped.get(g) ?? []), r])
+  }
+  return (
+    <section data-recipe-hits className="flex flex-col gap-3">
+      <h3 className="font-serif text-lg text-stone-700">Oppskrifter {byPair ? 'paret' : 'garnet'} kan brukes til ({hits.length})</h3>
+      {hits.length === 0 && <p className="text-sm text-stone-500">Ingen oppskrifter funnet.</p>}
+      {(['recommended', 'pattern', 'alternatives'] as const).map(g => grouped.get(g) && (
+        <div key={g} data-hit-group={g} className="flex flex-col gap-1.5">
+          <h4 className="text-sm font-semibold text-stone-600">{HIT_GROUP_LABEL[g]} ({grouped.get(g)!.length})</h4>
+          <ul className="flex flex-col gap-1.5">
+            {grouped.get(g)!.map(({ recipe, best }) => {
+              const pairLines = recipe.strikk_yarn_line.filter(l => l.color_group === best.colorGroup)
+              const canOpenPair = !byPair && best.heldTogether && pairLines.length > 1 && pairLines.every(l => l.yarn_id)
+              return (
+                <li key={recipe.id} className="rounded-lg border border-stone-200 bg-white px-3 py-2 flex flex-col gap-0.5">
+                  <Link href={`/strikk/oppskrifter/${recipe.id}`} className="text-sm text-stone-800 min-w-0 truncate hover:underline">{recipe.title}</Link>
+                  <p className="text-xs text-stone-500">
+                    {best.source === 'recommended' ? `Oppskriften bruker ${byPair ? 'dette paret' : 'dette garnet'}` : `I stedet for ${best.instead.join(' + ')}`}
+                    {best.source !== 'recommended' && best.source !== 'pattern' && ` · ${HIT_SOURCE_LABEL[best.source].toLowerCase()}`}
+                    {best.with.length > 0 && ` · sammen med ${best.with.join(' + ')}`}
+                    {!byPair && best.heldTogether && best.source === 'recommended' && ' · med følgetråd'}
+                  </p>
+                  {canOpenPair && (
+                    <button onClick={() => onOpenPair(pairLines.map(l => ({ yarnId: l.yarn_id!, strands: l.strands ?? 1 })), recipe.id, best.colorGroup)}
+                      className="text-xs text-[#8B6340] underline self-start">Finn alternativer til paret</button>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      ))}
+    </section>
+  )
+}
+
+type Goal = 'yarn' | 'recipes' | 'calc'
+type SearchBy = 'yarn' | 'gauge'
+
+// «Alternativ»: finn garn (alternativer til et garn, et par eller en strikkefasthet), finn
+// oppskrifter (hva garnet, paret eller strikkefastheten kan brukes til), eller kalkulatoren
+// (anslått strikkefasthet for garn strikket sammen). Tråd 2 er følgetråden; uten den er det
+// et søk på ett garn. Oppskriftstreffene deles i originalgarn, oppskriftens eget alternativ
+// og forslag fra appen (yarn-recipes.ts, samme regel som garnfilteret i Oppskrifter).
 export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAdded, initialPair, pairRecipeId, pairGroup }: {
   yarns: YarnRow[]
   stash: StashRow[] | null
@@ -281,10 +332,11 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
   pairRecipeId?: string | null
   pairGroup?: string | null
 }) {
-  const [mode, setMode] = useState<'yarn' | 'pair' | 'gauge' | 'calc'>('yarn')
-  const [picked, setPicked] = useState<YarnRow | null>(null)
-  const [pairMain, setPairMain] = useState<YarnRow | null>(null)
-  const [pairCarry, setPairCarry] = useState<YarnRow | null>(null)
+  const [goal, setGoal] = useState<Goal>('yarn')
+  const [by, setBy] = useState<SearchBy>('yarn')
+  const [thread1, setThread1] = useState<YarnRow | null>(null)
+  const [thread2, setThread2] = useState<YarnRow | null>(null)
+  const [showThread2, setShowThread2] = useState(false)
   // A pair opened from a recipe: its yarns, and the recipe and colour whose gauge it uses.
   const [linked, setLinked] = useState<{ members: PairMember[]; recipeId: string | null; group: string | null } | null>(null)
   const [pairGaugeInput, setPairGaugeInput] = useState('')
@@ -314,13 +366,15 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
     if (members.length < 2) return
     // The link arrives with the page; the pair is shown from it once.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setMode('pair')
+    setGoal('yarn')
+    setBy('yarn')
     setLinked({ members, recipeId: pairRecipeId ?? null, group: pairGroup ?? null })
   }, [initialPair, pairRecipeId, pairGroup])
 
   function openPair(members: PairMember[], recipeId: string, group: number) {
     setLinked({ members, recipeId, group: String(group) })
-    setMode('pair')
+    setGoal('yarn')
+    setBy('yarn')
     // Kept in the address, so a reload or the back button shows the same pair.
     window.history.pushState(null, '', `/strikk/garnlager?tab=alternativ&pair=${formatPair(members)}&recipe=${recipeId}&group=${group}`)
   }
@@ -339,33 +393,39 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
     const owned = (a: Alternative) => a.members.some(m => (ownedByYarn.get(m.yarn.id) ?? 0) > 0)
     return [...list].sort((a, b) => Number(owned(b)) - Number(owned(a)))
   }
+  const ctx = useMemo(() => ({ catalogue: byId, combos, swatches }), [byId, combos, swatches])
 
-  // ── Yarn ──
+  const searching = goal !== 'calc'
+  const byYarn = searching && by === 'yarn'
+  const byGauge = searching && by === 'gauge'
+
+  // ── One yarn: tråd 1 alone ──
+  const single = byYarn && !linked && thread1 && !thread2 ? thread1 : null
   const yarnAlternatives = useMemo<Alternative[] | null>(() => {
-    if (mode !== 'yarn' || !picked) return null
-    const target = picked.gauge_stitches_min !== null
-      ? (picked.gauge_stitches_min + (picked.gauge_stitches_max ?? picked.gauge_stitches_min)) / 2
+    if (goal !== 'yarn' || !single) return null
+    const target = single.gauge_stitches_min !== null
+      ? (single.gauge_stitches_min + (single.gauge_stitches_max ?? single.gauge_stitches_min)) / 2
       : null
     return rankAlternatives({
-      targetGauge: target, targetFibre: mainFibre(picked.fibers), targetYarn: picked, excludeYarnId: picked.id,
+      targetGauge: target, targetFibre: mainFibre(single.fibers), targetYarn: single, excludeYarnId: single.id,
       catalogue: yarns, combos, swatches, patternAlternativeYarnIds: [],
     })
-  }, [mode, picked, yarns, combos, swatches])
+  }, [goal, single, yarns, combos, swatches])
+  const singleRecipeHits = useMemo(() => (goal === 'recipes' && single ? recipesForYarn(recipes, single.id, ctx) : null),
+    [goal, single, recipes, ctx])
 
-  const recipeHits = useMemo<RecipeForYarn<FilterRecipe>[] | null>(() => {
-    if (mode !== 'yarn' || !picked) return null
-    return recipesForYarn(recipes, picked.id, { catalogue: byId, combos, swatches })
-  }, [mode, picked, recipes, byId, combos, swatches])
-
-  // ── Pair ──
-  const linkedPair = linked?.members ?? null
-  const pair: PairMember[] | null = linkedPair ?? (pairMain && pairCarry ? [{ yarnId: pairMain.id, strands: 1 }, { yarnId: pairCarry.id, strands: 1 }] : null)
+  // ── A pair: tråd 1 + tråd 2, or a pair opened from a recipe ──
+  const linkedPair = byYarn ? linked?.members ?? null : null
+  const pair: PairMember[] | null = !byYarn ? null
+    : linkedPair ?? (thread1 && thread2 ? [{ yarnId: thread1.id, strands: 1 }, { yarnId: thread2.id, strands: 1 }] : null)
+  const pairKey = pair ? formatPair(pair) : null
   const pairRecipe = linked?.recipeId ? recipes.find(r => r.id === linked.recipeId) ?? null : null
   const recipeGauge = pairRecipe?.gauge_stitches_10cm !== undefined && pairRecipe?.gauge_stitches_10cm !== null ? Number(pairRecipe.gauge_stitches_10cm) : null
-  const tableGauge = pair ? pairGauge(pair, combos, swatches) : null
-  const resolvedPairGauge = linkedPair && recipeGauge !== null ? { value: recipeGauge, from: 'oppskriften' }
-    : tableGauge !== null ? { value: tableGauge, from: 'kombinasjonstabellene' }
-    : toNumber(pairGaugeInput) !== null ? { value: toNumber(pairGaugeInput)!, from: 'det du skrev inn' } : null
+  const tableGauge = pair ? pairGaugeWithSource(pair, combos, swatches) : null
+  const typedGauge = toNumber(pairGaugeInput)
+  const resolvedPairGauge: (SourcedGauge & { from: string }) | null = linkedPair && recipeGauge !== null ? { value: recipeGauge, source: 'same_gauge', from: 'oppskriften' }
+    : tableGauge ? { ...tableGauge, from: tableGauge.source === 'own_swatch' ? 'strikkeprøven din' : 'kombinasjonstabellene' }
+    : typedGauge !== null ? { value: typedGauge, source: 'same_gauge', from: 'det du skrev inn' } : null
   const pairPatternAlts = useMemo(() => {
     if (!pairRecipe || linked?.group === null || linked?.group === undefined) return []
     const g = Number(linked.group)
@@ -375,21 +435,30 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
       .map(a => a.yarn_id!)
   }, [pairRecipe, linked])
   const pairResult = useMemo(() => {
-    if (mode !== 'pair' || !pair || !resolvedPairGauge) return null
+    if (goal !== 'yarn' || !pair || !resolvedPairGauge) return null
     return pairAlternatives({ members: pair, gauge: resolvedPairGauge.value, catalogue: yarns, combos, swatches, patternAlternativeYarnIds: pairPatternAlts })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, pair && formatPair(pair), resolvedPairGauge?.value, yarns, combos, swatches, pairPatternAlts])
+  }, [goal, pairKey, resolvedPairGauge?.value, yarns, combos, swatches, pairPatternAlts])
+  const pairRecipeHits = useMemo(() => {
+    if (goal !== 'recipes' || !pair) return null
+    return recipesForPair(recipes, pair, ctx, resolvedPairGauge)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [goal, pairKey, resolvedPairGauge?.value, resolvedPairGauge?.source, recipes, ctx])
 
   // ── Gauge ──
-  // The whole catalogue within ±1 stitch, any fibre (searchByGauge), grouped: the same gauge
-  // first, then ranges that cover it, then within ±1. Yarns in the stash first within a group.
-  const gaugeQuery = mode === 'gauge' ? parseGaugeQuery(gauge) : null
+  // Yarns: the whole catalogue within ±1 stitch, any fibre (searchByGauge), grouped: the same
+  // gauge first, then ranges that cover it, then within ±1. Yarns in the stash first within a
+  // group. Recipes: knitted at the gauge, then within ±1.
+  const gaugeQuery = byGauge ? parseGaugeQuery(gauge) : null
   const gaugeHits = useMemo(() => {
-    if (!gaugeQuery) return null
+    if (goal !== 'yarn' || !gaugeQuery) return null
     const hits = searchByGauge({ query: gaugeQuery, catalogue: yarns, combos, swatches })
     return GAUGE_GROUPS.map(group => ({ group, alternatives: ownedFirst(hits.filter(h => h.group === group).map(h => h.alternative)) }))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gaugeQuery?.min, gaugeQuery?.max, yarns, combos, swatches, ownedByYarn])
+  }, [goal, gaugeQuery?.min, gaugeQuery?.max, yarns, combos, swatches, ownedByYarn])
+  const gaugeRecipes = useMemo(() => (goal === 'recipes' && gaugeQuery ? recipesForGauge(recipes, gaugeQuery) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [goal, gaugeQuery?.min, gaugeQuery?.max, recipes])
   const gaugeText = gaugeQuery ? (gaugeQuery.min === gaugeQuery.max ? fmt(gaugeQuery.min) : `${fmt(gaugeQuery.min)}–${fmt(gaugeQuery.max)}`) : ''
   const GROUP_LABEL: Record<GaugeGroup, string> = {
     equal: `Lik strikkefasthet (${gaugeText} m)`, covers: `Spenn som dekker ${gaugeText} m`, near: 'Innen ±1 maske',
@@ -401,164 +470,141 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
     try {
       const yarn = await addYarn(rest.length ? brand : '', rest.join(' ') || brand)
       onYarnAdded(yarn)
-      setPicked(yarn)
+      setThread1(yarn)
     } catch (err) {
       setAddError(err instanceof Error ? err.message : 'Noe gikk galt')
     }
   }
 
-  const tabButton = (m: typeof mode, label: string) => (
-    <button onClick={() => { setMode(m); if (m !== 'pair') setLinked(null) }}
-      className={`px-3 py-1.5 text-sm rounded-lg font-medium transition-colors ${mode === m ? 'bg-white text-stone-800 shadow-sm' : 'text-stone-500'}`}>
-      {label}
-    </button>
-  )
-
-  const grouped = useMemo(() => {
-    const out = new Map<HitGroup, RecipeForYarn<FilterRecipe>[]>()
-    for (const r of recipeHits ?? []) {
-      const g = HIT_GROUP[r.best.source]
-      out.set(g, [...(out.get(g) ?? []), r])
-    }
-    return out
-  }, [recipeHits])
+  const segment = (active: boolean) =>
+    `px-3 py-1.5 text-sm rounded-lg font-medium transition-colors ${active ? 'bg-white text-stone-800 shadow-sm' : 'text-stone-500'}`
+  const owned = (y: YarnRow) => ownedByYarn.get(y.id) ?? 0
 
   return (
     <div className="flex flex-col gap-4 max-w-2xl">
-      <div className="flex flex-wrap gap-1 p-1 bg-stone-100 rounded-xl w-fit max-w-full">
-        {tabButton('yarn', 'Garn')}
-        {tabButton('pair', 'Par')}
-        {tabButton('gauge', 'Strikkefasthet')}
-        {tabButton('calc', 'Kalkulator')}
+      <div role="tablist" aria-label="Hva vil du finne" className="flex flex-wrap gap-1 p-1 bg-stone-100 rounded-xl w-fit max-w-full">
+        {([['yarn', 'Finn garn'], ['recipes', 'Finn oppskrifter'], ['calc', 'Kalkulator']] as const).map(([g, label]) => (
+          <button key={g} role="tab" aria-selected={goal === g} onClick={() => setGoal(g)} className={segment(goal === g)}>{label}</button>
+        ))}
       </div>
 
-      {mode === 'yarn' && (
-        <YarnSearch yarns={yarns} picked={picked} onPick={setPicked} placeholder="Skriv inn et garn, f.eks. Sandnes Garn Sunday"
-          onAddMissing={q => void handleAdd(q)} />
-      )}
-      {mode === 'pair' && !linkedPair && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <YarnSearch yarns={yarns} picked={pairMain} onPick={setPairMain} placeholder="Hovedgarn" />
-          <YarnSearch yarns={yarns} picked={pairCarry} onPick={setPairCarry} placeholder="Følgetråd" />
+      {searching && (
+        <div className="flex items-center gap-2 text-sm text-stone-600">
+          Søk på
+          <div role="radiogroup" aria-label="Søk på" className="flex gap-1 p-0.5 bg-stone-100 rounded-lg">
+            {([['yarn', 'Garn'], ['gauge', 'Strikkefasthet']] as const).map(([b, label]) => (
+              <button key={b} role="radio" aria-checked={by === b} onClick={() => setBy(b)}
+                className={`px-2.5 py-1 text-sm rounded-md transition-colors ${by === b ? 'bg-white text-stone-800 shadow-sm' : 'text-stone-500'}`}>{label}</button>
+            ))}
+          </div>
         </div>
       )}
-      {mode === 'gauge' && (
+
+      {byYarn && !linked && (
+        <div data-threads className="flex flex-col gap-2">
+          <div>
+            <p className="text-xs text-stone-500 mb-1">Tråd 1</p>
+            <YarnSearch yarns={yarns} picked={thread1} onPick={setThread1} placeholder="Skriv inn et garn, f.eks. Sandnes Garn Sunday"
+              onAddMissing={q => void handleAdd(q)} />
+          </div>
+          {showThread2 ? (
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <p className="text-xs text-stone-500">Tråd 2 (følgetråd)</p>
+                <button onClick={() => { setShowThread2(false); setThread2(null) }} className="text-xs text-stone-500 underline">Fjern tråd 2</button>
+              </div>
+              <YarnSearch yarns={yarns} picked={thread2} onPick={setThread2} placeholder="F.eks. Sandnes Garn Tynn Silk Mohair" />
+            </div>
+          ) : (
+            <button onClick={() => setShowThread2(true)} className="self-start text-sm text-[#8B6340] underline">+ Tråd 2 (følgetråd)</button>
+          )}
+        </div>
+      )}
+      {byGauge && (
         <input className="w-full sm:w-64 px-3 py-2 rounded-lg border border-stone-200 bg-white text-base sm:text-sm" inputMode="decimal"
           placeholder="Masker per 10 cm, f.eks. 22 eller 20–22" value={gauge} onChange={e => setGauge(e.target.value)} />
       )}
       {addError && <p className="text-sm text-red-600">{addError}</p>}
 
-      {/* ── Yarn result ── */}
-      {mode === 'yarn' && picked && (
-        <>
-          <section data-target className="rounded-xl border-2 border-stone-300 bg-stone-50 p-3">
-            <p className="text-xs uppercase tracking-wide text-stone-500">Garnet som skal byttes ut</p>
-            <p className="text-sm font-medium text-stone-800 mt-0.5">{yarnLabel(picked)}</p>
-            {picked.status === 'draft' && <p className="text-xs text-stone-500">Ikke slått opp ennå, så det gir ingen alternativer fra katalogen.</p>}
-            <Facts yarn={picked} />
-          </section>
+      {/* ── One yarn ── */}
+      {single && (
+        <section data-target className="rounded-xl border-2 border-stone-300 bg-stone-50 p-3">
+          <p className="text-xs uppercase tracking-wide text-stone-500">{goal === 'yarn' ? 'Garnet som skal byttes ut' : 'Garnet'}</p>
+          <p className="text-sm font-medium text-stone-800 mt-0.5">{yarnLabel(single)}</p>
+          {owned(single) > 0 && <p className="text-xs text-emerald-700">Du har {owned(single)} nøste{owned(single) === 1 ? '' : 'r'} på lager</p>}
+          {single.status === 'draft' && <p className="text-xs text-stone-500">Ikke slått opp ennå, så det gir ingen treff fra katalogen.</p>}
+          <Facts yarn={single} />
+        </section>
+      )}
+      {single && goal === 'yarn' && (
+        <section className="flex flex-col gap-2">
+          <h3 className="font-serif text-lg text-stone-700">Alternativer</h3>
+          {yarnAlternatives && yarnAlternatives.length === 0 && <p className="text-sm text-stone-500">Ingen alternativer funnet.</p>}
+          <ul className="flex flex-col gap-2">
+            {ownedFirst(yarnAlternatives ?? []).map((a, i) => (
+              <AlternativeCard key={i} a={a} target={single} ownedByYarn={ownedByYarn} onYarnUpdated={onYarnUpdated} />
+            ))}
+          </ul>
+        </section>
+      )}
+      {singleRecipeHits && <RecipeHitList hits={singleRecipeHits} byPair={false} onOpenPair={openPair} />}
 
+      {/* ── A pair ── */}
+      {pair && (
+        <section data-target className="rounded-xl border-2 border-stone-300 bg-stone-50 p-3">
+          <p className="text-xs uppercase tracking-wide text-stone-500">{goal === 'yarn' ? 'Paret som skal byttes ut' : 'Paret'}{pairRecipe ? ` (${pairRecipe.title})` : ''}</p>
+          {pair.map((m, i) => {
+            const y = byId.get(m.yarnId)
+            return (
+              <div key={i} className="mt-1.5">
+                <p className="text-sm font-medium text-stone-800">{i === 0 ? 'Tråd 1' : 'Tråd 2'}: {y ? yarnLabel(y) : 'ukjent garn'}{m.strands > 1 ? ` (${m.strands} tråder)` : ''}</p>
+                {y && owned(y) > 0 && <p className="text-xs text-emerald-700">Du har {owned(y)} nøste{owned(y) === 1 ? '' : 'r'} på lager</p>}
+                {y && <Facts yarn={y} />}
+              </div>
+            )
+          })}
+          {resolvedPairGauge && (resolvedPairGauge.from !== 'det du skrev inn') ? (
+            <p className="text-xs text-stone-700 mt-2">Sammen: {formatRange(resolvedPairGauge.value, resolvedPairGauge.value)} m/10 cm (fra {resolvedPairGauge.from})</p>
+          ) : (
+            <label className="block text-xs text-stone-700 mt-2">
+              Strikkefastheten for paret finnes verken i oppskriften, strikkeprøvene eller kombinasjonstabellene. Skriv den inn{goal === 'recipes' ? ' for å få forslag utover oppskrifter som bruker paret' : ''}:
+              <input className="mt-1 w-40 px-3 py-2 rounded-lg border border-stone-200 bg-white text-base sm:text-sm" inputMode="decimal"
+                placeholder="Masker per 10 cm" value={pairGaugeInput} onChange={e => setPairGaugeInput(e.target.value)} />
+            </label>
+          )}
+          {linkedPair && <button onClick={() => setLinked(null)} className="mt-2 text-xs text-stone-500 underline">Velg et annet par</button>}
+        </section>
+      )}
+      {pairResult && (
+        <>
           <section className="flex flex-col gap-2">
-            <h3 className="font-serif text-lg text-stone-700">Alternativer</h3>
-            {yarnAlternatives && yarnAlternatives.length === 0 && <p className="text-sm text-stone-500">Ingen alternativer funnet.</p>}
+            <h3 className="font-serif text-lg text-stone-700">Andre trådkombinasjoner ({pairResult.combinations.length})</h3>
+            {pairResult.combinations.length === 0 && <p className="text-sm text-stone-500">Ingen funnet.</p>}
             <ul className="flex flex-col gap-2">
-              {ownedFirst(yarnAlternatives ?? []).map((a, i) => (
-                <AlternativeCard key={i} a={a} target={picked} ownedByYarn={ownedByYarn} onYarnUpdated={onYarnUpdated} />
-              ))}
+              {ownedFirst(pairResult.combinations).map((a, i) => <AlternativeCard key={i} a={a} target={null} ownedByYarn={ownedByYarn} onYarnUpdated={onYarnUpdated} />)}
             </ul>
           </section>
-
-          <section data-recipe-hits className="flex flex-col gap-3">
-            <h3 className="font-serif text-lg text-stone-700">Oppskrifter garnet kan brukes til ({recipeHits?.length ?? 0})</h3>
-            {recipeHits && recipeHits.length === 0 && <p className="text-sm text-stone-500">Ingen oppskrifter funnet.</p>}
-            {(['recommended', 'pattern', 'alternatives'] as const).map(g => grouped.get(g) && (
-              <div key={g} className="flex flex-col gap-1.5">
-                <h4 className="text-sm font-semibold text-stone-600">{HIT_GROUP_LABEL[g]} ({grouped.get(g)!.length})</h4>
-                <ul className="flex flex-col gap-1.5">
-                  {grouped.get(g)!.map(({ recipe, best }) => {
-                    const pairLines = recipe.strikk_yarn_line.filter(l => l.color_group === best.colorGroup)
-                    const canOpenPair = best.heldTogether && pairLines.length > 1 && pairLines.every(l => l.yarn_id)
-                    return (
-                      <li key={recipe.id} className="rounded-lg border border-stone-200 bg-white px-3 py-2 flex flex-col gap-0.5">
-                        <div className="flex items-center gap-2">
-                          <Link href={`/strikk/oppskrifter/${recipe.id}`} className="text-sm text-stone-800 flex-1 min-w-0 truncate hover:underline">{recipe.title}</Link>
-                        </div>
-                        <p className="text-xs text-stone-500">
-                          {best.source === 'recommended' ? 'Oppskriften bruker dette garnet' : `I stedet for ${best.instead.join(' + ')}`}
-                          {best.source !== 'recommended' && best.source !== 'pattern' && ` · ${HIT_SOURCE_LABEL[best.source].toLowerCase()}`}
-                          {best.with.length > 0 && ` · sammen med ${best.with.join(' + ')}`}
-                          {best.heldTogether && best.source === 'recommended' && ' · med følgetråd'}
-                        </p>
-                        {canOpenPair && (
-                          <button onClick={() => openPair(pairLines.map(l => ({ yarnId: l.yarn_id!, strands: l.strands ?? 1 })), recipe.id, best.colorGroup)}
-                            className="text-xs text-[#8B6340] underline self-start">Finn alternativer til paret</button>
-                        )}
-                      </li>
-                    )
-                  })}
-                </ul>
-              </div>
-            ))}
+          <section className="flex flex-col gap-2">
+            <h3 className="font-serif text-lg text-stone-700">Enkeltgarn med samme strikkefasthet ({pairResult.singles.length})</h3>
+            {pairResult.singles.length === 0 && <p className="text-sm text-stone-500">Ingen funnet.</p>}
+            <ul className="flex flex-col gap-2">
+              {ownedFirst(pairResult.singles).map((a, i) => <AlternativeCard key={i} a={a} target={byId.get(pair![0].yarnId) ?? null} ownedByYarn={ownedByYarn} onYarnUpdated={onYarnUpdated} />)}
+            </ul>
           </section>
         </>
       )}
+      {pairRecipeHits && <RecipeHitList hits={pairRecipeHits} byPair onOpenPair={openPair} />}
 
-      {/* ── Pair result ── */}
-      {mode === 'pair' && pair && (
-        <>
-          <section data-target className="rounded-xl border-2 border-stone-300 bg-stone-50 p-3">
-            <p className="text-xs uppercase tracking-wide text-stone-500">Paret som skal byttes ut{pairRecipe ? ` (${pairRecipe.title})` : ''}</p>
-            {pair.map((m, i) => {
-              const y = byId.get(m.yarnId)
-              return (
-                <div key={i} className="mt-1.5">
-                  <p className="text-sm font-medium text-stone-800">{i === 0 ? 'Hovedgarn' : 'Følgetråd'}: {y ? yarnLabel(y) : 'ukjent garn'}{m.strands > 1 ? ` (${m.strands} tråder)` : ''}</p>
-                  {y && <Facts yarn={y} />}
-                </div>
-              )
-            })}
-            {resolvedPairGauge ? (
-              <p className="text-xs text-stone-700 mt-2">Sammen: {formatRange(resolvedPairGauge.value, resolvedPairGauge.value)} m/10 cm (fra {resolvedPairGauge.from})</p>
-            ) : (
-              <label className="block text-xs text-stone-700 mt-2">
-                Strikkefastheten for paret finnes verken i oppskriften eller i kombinasjonstabellene. Skriv den inn:
-                <input className="mt-1 w-40 px-3 py-2 rounded-lg border border-stone-200 bg-white text-base sm:text-sm" inputMode="decimal"
-                  placeholder="Masker per 10 cm" value={pairGaugeInput} onChange={e => setPairGaugeInput(e.target.value)} />
-              </label>
-            )}
-            {linkedPair && <button onClick={() => setLinked(null)} className="mt-2 text-xs text-stone-500 underline">Velg et annet par</button>}
-          </section>
-          {pairResult && (
-            <>
-              <section className="flex flex-col gap-2">
-                <h3 className="font-serif text-lg text-stone-700">Andre trådkombinasjoner ({pairResult.combinations.length})</h3>
-                {pairResult.combinations.length === 0 && <p className="text-sm text-stone-500">Ingen funnet.</p>}
-                <ul className="flex flex-col gap-2">
-                  {ownedFirst(pairResult.combinations).map((a, i) => <AlternativeCard key={i} a={a} target={null} ownedByYarn={ownedByYarn} onYarnUpdated={onYarnUpdated} />)}
-                </ul>
-              </section>
-              <section className="flex flex-col gap-2">
-                <h3 className="font-serif text-lg text-stone-700">Enkeltgarn med samme strikkefasthet ({pairResult.singles.length})</h3>
-                {pairResult.singles.length === 0 && <p className="text-sm text-stone-500">Ingen funnet.</p>}
-                <ul className="flex flex-col gap-2">
-                  {ownedFirst(pairResult.singles).map((a, i) => <AlternativeCard key={i} a={a} target={byId.get(pair[0].yarnId) ?? null} ownedByYarn={ownedByYarn} onYarnUpdated={onYarnUpdated} />)}
-                </ul>
-              </section>
-            </>
-          )}
-        </>
-      )}
-
-      {mode === 'calc' && (
+      {goal === 'calc' && (
         <GaugeCalculator yarns={yarns} swatches={swatches}
           onSwatchSaved={row => setSwatches(s => [...s, swatchFromRow(row)])} />
       )}
 
-      {/* ── Gauge result ── */}
-      {mode === 'gauge' && gauge.trim() !== '' && !gaugeQuery && (
+      {/* ── Gauge ── */}
+      {byGauge && gauge.trim() !== '' && !gaugeQuery && (
         <p className="text-sm text-amber-800">Skriv masker per 10 cm som et tall (22) eller et spenn (20–22).</p>
       )}
-      {mode === 'gauge' && gaugeHits && (
+      {gaugeHits && (
         <section data-gauge-hits className="flex flex-col gap-4">
           {gaugeHits.every(g => g.alternatives.length === 0) && <p className="text-sm text-stone-500">Ingen garn i katalogen innen ±1 maske.</p>}
           {gaugeHits.filter(g => g.alternatives.length > 0).map(({ group, alternatives }) => (
@@ -569,6 +615,29 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
               </ul>
             </div>
           ))}
+        </section>
+      )}
+      {gaugeRecipes && (
+        <section data-gauge-recipes className="flex flex-col gap-3">
+          <h3 className="font-serif text-lg text-stone-700">Oppskrifter på {gaugeText} masker ({gaugeRecipes.length})</h3>
+          {gaugeRecipes.length === 0 && <p className="text-sm text-stone-500">Ingen oppskrifter innen ±1 maske.</p>}
+          {(['equal', 'near'] as const).map(g => {
+            const list = gaugeRecipes.filter(r => r.group === g)
+            if (!list.length) return null
+            return (
+              <div key={g} className="flex flex-col gap-1.5">
+                <h4 className="text-sm font-semibold text-stone-600">{g === 'equal' ? 'Samme strikkefasthet' : 'Innen ±1 maske'} ({list.length})</h4>
+                <ul className="flex flex-col gap-1.5">
+                  {list.map(({ recipe, gauge: g2 }) => (
+                    <li key={recipe.id} className="rounded-lg border border-stone-200 bg-white px-3 py-2 flex flex-col gap-0.5">
+                      <Link href={`/strikk/oppskrifter/${recipe.id}`} className="text-sm text-stone-800 min-w-0 truncate hover:underline">{recipe.title}</Link>
+                      <p className="text-xs text-stone-500">{fmt(g2)} m/10 cm · originalgarn: {recipeYarnSummary(recipe, byId) || 'ikke oppgitt'}</p>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )
+          })}
         </section>
       )}
     </div>
