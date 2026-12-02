@@ -5,7 +5,7 @@ import { createClient } from '@supabase/supabase-js'
 import { spellingKey, formatFibers, formatRange, plasticPercent, mainFibre } from '../../src/app/strikk/_lib/yarns.ts'
 import { rankAlternatives, searchByGauge, parseGaugeQuery, strandText } from '../../src/app/strikk/_lib/yarn-alternatives.ts'
 import {
-  recipesForYarn, recipesForPair, recipesForGauge, pairAlternatives, pairGaugeWithSource, recipeYarnSummary,
+  recipesForYarn, recipesForPair, recipesForGauge, pairAlternatives, pairGaugeWithSource, recipeYarnSummary, patternAltsForColour, threadSwaps,
   HIT_GROUP, HIT_GROUP_LABEL, HIT_SOURCE_LABEL,
 } from '../../src/app/strikk/_lib/yarn-recipes.ts'
 import { compareFabric } from '../../src/app/strikk/_lib/fabric.ts'
@@ -61,6 +61,8 @@ export async function main(argv, env) {
 
   // A full id, or its start as printed (at least 6 characters).
   const idHits = (list, q) => (/^[0-9a-f-]{6,}$/i.test(q) ? list.filter(x => x.id.startsWith(q.toLowerCase())) : [])
+  // Every yarn with all the words, the exact name first. «Fraya Charming» lists Charming Glitter
+  // too, so a longer name is never hidden behind an exact one. oneYarn takes the exact one.
   function findYarns(q) {
     if (idHits(yarns, q).length) return idHits(yarns, q)
     const words = spellingKey(q).split(' ').filter(Boolean)
@@ -68,12 +70,18 @@ export async function main(argv, env) {
       const hay = spellingKey([y.brand, y.name, ...(y.aliases ?? []).map(a => `${a.brand} ${a.name}`)].join(' '))
       return words.every(w => hay.includes(w))
     })
-    const exact = hits.filter(y => spellingKey(`${y.brand} ${y.name}`) === words.join(' ') || spellingKey(y.name) === words.join(' '))
+    const isExact = y => spellingKey(`${y.brand} ${y.name}`) === words.join(' ') || spellingKey(y.name) === words.join(' ')
+    return [...hits.filter(isExact), ...hits.filter(y => !isExact(y))]
+  }
+  function exactOrAll(q) {
+    const hits = findYarns(q)
+    const words = spellingKey(q).split(' ').filter(Boolean).join(' ')
+    const exact = hits.filter(y => spellingKey(`${y.brand} ${y.name}`) === words || spellingKey(y.name) === words)
     return exact.length === 1 ? exact : hits
   }
   // One yarn, or the list to choose from and exit.
   function oneYarn(q, what) {
-    const hits = findYarns(q)
+    const hits = exactOrAll(q)
     if (hits.length === 1) return hits[0]
     if (!hits.length) { console.log(`Fant ikke «${q}» i katalogen (${what}).`); process.exit(2) }
     console.log(`«${q}» gir ${hits.length} garn (${what}); bruk id:`)
@@ -96,7 +104,9 @@ export async function main(argv, env) {
   const SOURCE = {
     own_swatch: 'Din strikkeprøve', skaberglaede: 'Skaberglæde', pattern: 'Oppskriftens eget alternativ', drops: 'DROPS',
     yarn_info: 'Garnets opplysninger', same_gauge: 'Samme strikkefasthet og hovedfiber', same_thickness: 'Samme tykkelse og hovedfiber',
+    same_metres: 'Samme hovedfiber og løpelengde',
   }
+  const SAME = 'som originalen (vekt innen 20 %, samme glorie, glans, glitter og fall)'
   // A single yarn whose own gauge is more than one stitch from the one asked for.
   function gaugeWarning(yarn, strands, target) {
     if (target === null || strands !== 1 || yarn.gauge_stitches_min === null) return null
@@ -106,7 +116,7 @@ export async function main(argv, env) {
   }
   function fabricLine(original, alt) {
     const c = compareFabric(original, alt)
-    return `      uttrykk: ${c.notes.length ? c.notes.join(' · ') : 'som originalen (vekt innen 20 %, samme glorie, glans og fall)'}`
+    return `      uttrykk: ${c.notes.length ? c.notes.join(' · ') : SAME}`
   }
   // Metres the original needs in the size, per member, from the recipe's amounts.
   function metresNeeded(recipe, group, sizeLabel) {
@@ -153,6 +163,21 @@ export async function main(argv, env) {
   }
 
   // searched: the yarn or pair searched for, to compare with the yarns of the colour it replaces.
+  // One or both threads swapped (threadSwaps), nearest the original first.
+  function printSwaps(list, need) {
+    if (!list.length) { console.log('  Ingen funnet.'); return }
+    for (const s of list) {
+      const what = s.swaps.map(w => `${label(w.from)} → ${label(w.to)} (${(SOURCE[w.source] ?? w.source).toLowerCase()})`).join(', ')
+      console.log(`  ${s.members.map(m => `${label(m.yarn)}${strandText(m)}${ownText(m.yarn)}`).join(' + ')}`)
+      console.log(`      bytter ${what}`)
+      for (const w of s.swaps) console.log(`      ${facts(w.to)}`)
+      console.log(`      uttrykk: ${s.fabric.notes.length ? s.fabric.notes.join(' · ') : SAME}${s.fabric.weightRatio !== null ? ` (vekt ${fmt(s.fabric.weightRatio)}×)` : ''}`)
+      console.log('      strikkefastheten for kombinasjonen er ikke prøvd: strikk en prøvelapp')
+      const k = skeinsText(need, { members: s.members })
+      if (k) console.log(k.slice(1))
+    }
+  }
+
   function printRecipeHits(hits, byPair, searched) {
     console.log(`Oppskrifter ${byPair ? 'paret' : 'garnet'} kan brukes til: ${hits.length}`)
     for (const g of ['recommended', 'pattern', 'alternatives']) {
@@ -210,8 +235,8 @@ export async function main(argv, env) {
       const pair = lines.map(l => ({ yarnId: l.yarn_id, strands: l.strands ?? 1 }))
       const recipeGauge = gauge ?? (r.gauge_stitches_10cm !== null ? Number(r.gauge_stitches_10cm) : null)
       if (recipeGauge === null) { console.log('Oppskriften har ingen strikkefasthet; oppgi --fasthet N.'); process.exit(2) }
-      const ids = new Set(lines.map(l => l.id))
-      const patternIds = r.strikk_yarn_alternative.filter(a => a.source === 'pattern' && a.yarn_id && (a.yarn_line_id ? ids.has(a.yarn_line_id) : a.color_group === group)).map(a => a.yarn_id)
+      // The pattern's own alternatives: for the whole colour (with strands), or for one thread.
+      const pattern = patternAltsForColour(r, group)
       const original = members(pair)
       const need = opt('str') ? metresNeeded(r, group, opt('str')) : null
       console.log(`${r.title}, farge ${group}: ${original.map(m => label(m.yarn) + strandText(m)).join(' + ')} · ${recipeGauge} m/10 cm`)
@@ -219,19 +244,22 @@ export async function main(argv, env) {
       else if (need) console.log(`Originalen i str. ${need.size}: ${need.lines.map(l => l.text).join(' + ')}`)
       if (pair.length === 1 && pair[0].strands === 1) {
         const y = byId.get(pair[0].yarnId)
-        printAlternatives(rankAlternatives({ targetGauge: recipeGauge, targetFibre: mainFibre(y.fibers), targetYarn: y, excludeYarnId: y.id, catalogue: yarns, combos, swatches, patternAlternativeYarnIds: patternIds }), original, need, recipeGauge)
+        printAlternatives(rankAlternatives({ targetGauge: recipeGauge, targetFibre: mainFibre(y.fibers), targetYarn: y, excludeYarnId: y.id, catalogue: yarns, combos, swatches, patternAlternativeYarnIds: [], patternAlternatives: pattern.whole }), original, need, recipeGauge)
       } else {
-        const res = pairAlternatives({ members: pair, gauge: recipeGauge, catalogue: yarns, combos, swatches, patternAlternativeYarnIds: patternIds })
+        const res = pairAlternatives({ members: pair, gauge: recipeGauge, catalogue: yarns, combos, swatches, patternAlternatives: pattern.whole })
         console.log('\nAndre trådkombinasjoner:'); printAlternatives(res.combinations, original, need, recipeGauge)
+        console.log('\nTrådbytte:'); printSwaps(threadSwaps({ members: pair, catalogue: yarns, perThread: pattern.perThread, owned }), need)
         console.log('\nEnkeltgarn (og oppskriftens egne alternativer):'); printAlternatives(res.singles, original, need, recipeGauge)
       }
     } else if (opt('garn')) {
       const a = oneYarn(opt('garn'), 'tråd 1')
       const b = opt('garn2') ? oneYarn(opt('garn2'), 'tråd 2') : null
       if (!b) {
-        const target = gauge ?? (a.gauge_stitches_min !== null ? (Number(a.gauge_stitches_min) + Number(a.gauge_stitches_max ?? a.gauge_stitches_min)) / 2 : null)
-        console.log(`${label(a)}${ownText(a)}\n  ${facts(a)}\n`)
-        printAlternatives(rankAlternatives({ targetGauge: target, targetFibre: mainFibre(a.fibers), targetYarn: a, excludeYarnId: a.id, catalogue: yarns, combos, swatches, patternAlternativeYarnIds: [] }), [{ yarn: a, strands: 1 }], null)
+          console.log(`${label(a)}${ownText(a)}\n  ${facts(a)}\n`)
+        // --fasthet N overrides; otherwise the yarn's whole range, as in the app.
+        const lo = gauge ?? (a.gauge_stitches_min === null ? null : Number(a.gauge_stitches_min))
+        const hi = gauge ?? (a.gauge_stitches_max === null ? lo : Number(a.gauge_stitches_max))
+        printAlternatives(rankAlternatives({ targetGauge: lo, targetGaugeMax: hi, targetFibre: mainFibre(a.fibers), targetYarn: a, excludeYarnId: a.id, catalogue: yarns, combos, swatches, patternAlternativeYarnIds: [] }), [{ yarn: a, strands: 1 }], null)
       } else {
         const pair = pairFrom(a, b)
         const g = gauge !== null ? { value: gauge, from: 'oppgitt' } : (() => { const t = pairGaugeWithSource(pair, combos, swatches); return t ? { value: t.value, from: t.source } : null })()
@@ -239,6 +267,7 @@ export async function main(argv, env) {
         if (!g) { console.log('Strikkefastheten for paret finnes ikke i strikkeprøvene eller kombinasjonstabellene; oppgi --fasthet N.'); process.exit(2) }
         const res = pairAlternatives({ members: pair, gauge: g.value, catalogue: yarns, combos, swatches })
         console.log('\nAndre trådkombinasjoner:'); printAlternatives(res.combinations, members(pair), null)
+        console.log('\nTrådbytte:'); printSwaps(threadSwaps({ members: pair, catalogue: yarns, owned }), null)
         console.log('\nEnkeltgarn med samme strikkefasthet:'); printAlternatives(res.singles, members(pair), null)
       }
     } else if (gauge !== null) {
@@ -281,7 +310,7 @@ export async function main(argv, env) {
     console.log(`Original:    ${orig.map(label).join(' + ')}\n  ${orig.map(facts).join('\n  ')}`)
     console.log(`Alternativ:  ${alt.map(label).join(' + ')}\n  ${alt.map(facts).join('\n  ')}`)
     console.log(`Vekt per 100 m: ${c.weightRatio === null ? 'ukjent (mangler løpelengde eller vekt)' : `${fmt(c.weightRatio)}× originalen`}`)
-    console.log(`Uttrykk: ${c.notes.length ? c.notes.join(' · ') : 'som originalen (vekt innen 20 %, samme glorie, glans og fall)'}`)
+    console.log(`Uttrykk: ${c.notes.length ? c.notes.join(' · ') : SAME}`)
   } else {
     console.log('Kommandoer: garn, oppskrift, alternativer, oppskrifter, sammenlign. Se toppen av fila.')
     process.exit(1)

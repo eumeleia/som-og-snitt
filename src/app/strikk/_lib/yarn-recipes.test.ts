@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { normalizeYarn, type YarnRow } from './yarns'
 import type { RawCombo, RawSwatch } from './yarn-alternatives'
 import {
-  factDiffs, formatPair, pairAlternatives, pairGauge, pairGaugeWithSource, parsePair, recipeHitsForYarn, recipesForGauge,
+  factDiffs, formatPair, pairAlternatives, pairGauge, pairGaugeWithSource, parsePair, patternAltsForColour, recipeHitsForYarn, recipesForGauge, threadSwaps,
   recipesForPair, recipesForYarn, recipeYarnSummary, type YarnContext, type YarnRecipe,
 } from './yarn-recipes'
 
@@ -203,5 +203,63 @@ describe('recipesForGauge', () => {
     expect(recipeYarnSummary(r, ctx().catalogue)).toBe('Garn Alpakka + Garn Silk Mohair · Garn Merino (2 tråder)')
     const sameYarn = recipe('Tre farger', [{ yarn_id: 'merino' }, { yarn_id: 'merino', group: 1 }, { yarn_id: 'cotton', group: 2 }])
     expect(recipeYarnSummary(sameYarn, ctx().catalogue)).toBe('Garn Merino · Garn Bomull')
+  })
+})
+
+describe('threadSwaps and the pattern\'s own alternatives for a colour', () => {
+  const y2 = (id: string, fibers: [string, number][], meterage_m: number, skein_weight_g: number, g: [number | null, number | null], extra: Partial<YarnRow> = {}) =>
+    yarn(id, id, { fibers: fibers.map(([fiber, percent]) => ({ fiber, percent })), meterage_m, skein_weight_g, gauge_stitches_min: g[0], gauge_stitches_max: g[1] }, extra)
+  const TILIA = y2('tilia', [['kid mohair', 70], ['silke', 30]], 210, 25, [24, 32])
+  const PAIA = y2('paia', [['viskose', 67], ['metallisk polyester', 33]], 245, 25, [33, 40])
+  const FRIENDLY = y2('friendly', [['kid mohair', 70], ['silke', 30]], 210, 25, [32, 32])
+  const KIDSILK = y2('kidsilk', [['mohair', 75], ['silke', 25]], 210, 25, [23, 23])
+  const GLITTER = y2('glitter', [['viskose', 44], ['polyamid', 34], ['metallisk polyester', 22]], 500, 50, [null, null])
+  const CHARMING = y2('charming', [['viskose', 70], ['polyamid', 30]], 450, 50, [null, null])
+  const SUNDAY = y2('sunday', [['merinoull', 100]], 235, 50, [28, 28])
+  const CAT = [TILIA, PAIA, FRIENDLY, KIDSILK, GLITTER, CHARMING, SUNDAY]
+  const PAIR = [{ yarnId: 'tilia', strands: 1 }, { yarnId: 'paia', strands: 1 }]
+
+  it('swaps one or both threads with yarns of the same main fibre, nearest the original first', () => {
+    const swaps = threadSwaps({ members: PAIR, catalogue: CAT, owned: new Map([['kidsilk', 14]]) })
+    const names = swaps.map(s => s.members.map(m => m.yarn.id).join('+'))
+    expect(names).toContain('friendly+glitter')
+    expect(names).toContain('kidsilk+paia')
+    // Same weight, halo and glitter: no notes; ahead of the swaps that lose the glitter.
+    const fg = swaps.find(s => s.members.map(m => m.yarn.id).join('+') === 'friendly+glitter')!
+    expect(fg.fabric.notes).toEqual([])
+    expect(fg.fabric.weightRatio).toBeCloseTo(21.9 / 22.1, 1)
+    expect(names.indexOf('tilia+charming')).toBeGreaterThan(names.indexOf('friendly+glitter'))
+    expect(swaps.find(s => s.members.map(m => m.yarn.id).join('+') === 'tilia+charming')!.fabric.notes).toEqual(['uten glitter/effekt'])
+    // Sunday is wool: not a swap for viscose Paia unless the pattern names it.
+    expect(names.some(n => n.includes('sunday'))).toBe(false)
+    expect(swaps.length).toBeLessThanOrEqual(10)
+  })
+
+  it('lets the stash decide between swaps within 5 % of the same weight', () => {
+    const many = Array.from({ length: 12 }, (_, i) => y2(`mo${i}`, [['kid mohair', 70], ['silke', 30]], 210, 25, [24, 32]))
+    const swaps = threadSwaps({ members: PAIR, catalogue: [...CAT, ...many], owned: new Map([['friendly', 2], ['glitter', 1]]) })
+    expect(swaps[0].members.map(m => m.yarn.id)).toEqual(['friendly', 'glitter'])
+    // The pattern's own swap is kept even when it is not among the ten nearest.
+    const withPattern = threadSwaps({ members: PAIR, catalogue: [...CAT, ...many], perThread: [{ index: 1, yarnId: 'sunday' }] })
+    expect(withPattern.length).toBe(11)
+    expect(withPattern.at(-1)?.members.map(m => m.yarn.id)).toEqual(['tilia', 'sunday'])
+  })
+
+  it('takes what the pattern names for one thread as a swap of that thread, labelled as the pattern\'s', () => {
+    const swaps = threadSwaps({ members: PAIR, catalogue: CAT, perThread: [{ index: 1, yarnId: 'sunday' }] })
+    const s = swaps.find(x => x.members.map(m => m.yarn.id).join('+') === 'tilia+sunday')
+    expect(s?.swaps).toEqual([{ index: 1, from: PAIA, to: SUNDAY, source: 'pattern' }])
+  })
+
+  it('splits the pattern\'s alternatives into the whole colour (with strands) and one thread', () => {
+    const r = recipe('Glitterbluse', [{ yarn_id: 'tilia' }, { yarn_id: 'paia' }], { gauge_stitches_10cm: 18 })
+    r.strikk_yarn_alternative = [
+      { yarn_line_id: r.strikk_yarn_line[1].id, color_group: 0, yarn_id: 'sunday', source: 'pattern' },
+      { yarn_line_id: null, color_group: 0, yarn_id: 'kidsilk', source: 'pattern', strands: 2 },
+      { yarn_line_id: null, color_group: 0, yarn_id: 'charming', source: 'app' },
+    ]
+    expect(patternAltsForColour(r, 0)).toEqual({ whole: [{ yarnId: 'kidsilk', strands: 2 }], perThread: [{ index: 1, yarnId: 'sunday' }] })
+    const res = pairAlternatives({ members: PAIR, gauge: 18, catalogue: CAT, combos: [], swatches: [], patternAlternatives: [{ yarnId: 'kidsilk', strands: 2 }] })
+    expect(res.combinations.map(a => [a.source, a.members.map(m => `${m.yarn.id}x${m.strands}`)])).toEqual([['pattern', ['kidsilkx2']]])
   })
 })

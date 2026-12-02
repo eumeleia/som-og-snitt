@@ -12,7 +12,7 @@ const yarnLabel = (y: Pick<YarnRow, 'brand' | 'name' | 'discontinued'>) =>
 
 const SOURCE_LABEL: Record<Alternative['source'], string> = {
   own_swatch: 'Egen strikkeprøve', skaberglaede: 'Skaberglæde', pattern: 'Oppskriftens alternativ',
-  drops: 'DROPS', yarn_info: 'Garnets opplysninger', same_gauge: 'Samme strikkefasthet i katalogen', same_thickness: 'Samme tykkelse i katalogen',
+  drops: 'DROPS', yarn_info: 'Garnets opplysninger', same_gauge: 'Samme strikkefasthet i katalogen', same_thickness: 'Samme tykkelse i katalogen', same_metres: 'Samme løpelengde i katalogen',
 }
 
 function altLabel(a: Alternative): string {

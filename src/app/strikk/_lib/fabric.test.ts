@@ -40,10 +40,15 @@ describe('compareFabric', () => {
     expect(compareFabric([MERINO], [m([['merinoull', 100]], 140, 50)]).notes).toEqual(['ca. 25 % lettere stoff'])
   })
 
-  it('counts metallic thread and glitter yarn as sheen whatever the share', () => {
+  it('names glitter apart from sheen: metallic thread or a glitter name, whatever the share', () => {
     const metallic = m([['ull', 95], ['metallisk polyester', 5]], 105, 50)
-    expect(compareFabric([MERINO], [metallic]).notes).toEqual(['med glans'])
+    expect(compareFabric([MERINO], [metallic]).notes).toEqual(['med glitter/effekt'])
     const bling: FabricMember = { yarn: { name: 'Bling', fibers: [{ fiber: 'polyester', percent: 100 }], meterage_m: 105, skein_weight_g: 50 }, strands: 1 }
-    expect(compareFabric([MERINO], [bling]).notes).toEqual(['med glans'])
+    expect(compareFabric([MERINO], [bling]).notes).toEqual(['med glitter/effekt'])
+  })
+  it('double silk mohair for Tilia + metallic Paia: same weight and shine, but without the glitter', () => {
+    const paiaMetallic = m([['viskose', 67], ['metallisk polyester', 33]], 245, 25)
+    expect(compareFabric([TILIA, paiaMetallic], [KID_SILK, KID_SILK]).notes).toEqual(['uten glitter/effekt'])
+    expect(compareFabric([TILIA, paiaMetallic], [KID_SILK, paiaMetallic]).notes).toEqual([])
   })
 })

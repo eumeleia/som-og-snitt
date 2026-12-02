@@ -192,3 +192,29 @@ describe('plastic', () => {
     expect(hits.map(h => h.alternative.members.map(m => m.yarn.id))).toEqual([['peer-gynt']])
   })
 })
+
+describe('ranges and meterage', () => {
+  const mohair = (id: string, over: Partial<YarnRow>) => yarn({ id, name: id, fibers: [{ fiber: 'kid mohair', percent: 70 }, { fiber: 'silke', percent: 30 }], meterage_m: 210, skein_weight_g: 25, ...over })
+  const tilia = mohair('tilia', { gauge_stitches_min: 24, gauge_stitches_max: 32 })
+  const friendly = mohair('friendly', { gauge_stitches_min: 32, gauge_stitches_max: 32 })
+  const far = mohair('far', { gauge_stitches_min: 18, gauge_stitches_max: 20 })
+  const noGauge = mohair('nogauge', { gauge_stitches_min: null, gauge_stitches_max: null })
+  const thick = mohair('thick', { gauge_stitches_min: 18, gauge_stitches_max: 20, meterage_m: 100 })
+  const run = (lo: number | null, hi: number | null, cat: YarnRow[], target: YarnRow | null = tilia) => rankAlternatives({
+    targetGauge: lo, targetGaugeMax: hi, targetFibre: 'mohair', targetYarn: target, excludeYarnId: target?.id ?? null,
+    catalogue: cat, combos: [], swatches: [], patternAlternativeYarnIds: [],
+  }).map(a => [a.members[0].yarn.id, a.source])
+
+  it('matches a yarn whose range overlaps the target range, not only the middle of it', () => {
+    expect(run(24, 32, [tilia, friendly])).toEqual([['friendly', 'same_gauge']])
+    // The middle (28) alone would have missed it, as before for a recipe at 28.
+    expect(run(28, 28, [friendly], null)).toEqual([])
+  })
+  it('keeps the thickness rule within three stitches and the same meterage', () => {
+    expect(run(22, 22, [far, thick], tilia)).toEqual([['far', 'same_thickness']])
+  })
+  it('takes a yarn without a gauge by main fibre and meterage alone, last', () => {
+    expect(run(24, 32, [noGauge, friendly, thick])).toEqual([['friendly', 'same_gauge'], ['nogauge', 'same_metres']])
+    expect(run(null, null, [noGauge, thick], tilia)).toEqual([['nogauge', 'same_metres']])
+  })
+})

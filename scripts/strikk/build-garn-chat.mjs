@@ -42,12 +42,21 @@ const cut = (text, from, to) => {
 // Both are the last sections of the local file; each is cut to the end.
 let chat = cut(local, '## Lagre', null)
 chat = cut(chat, '## Garn som ikke er i katalogen', null)
+const host = new URL(url).host
+const COMMAND = /Alle kommandoene kjøres fra `som-og-snitt`:\n\n```\nnode[^\n]*\n```/
+if (!COMMAND.test(chat)) throw new Error('Fant ikke kommandoblokka i SKILL.md; oppdater build-garn-chat.mjs')
+// NODE_USE_ENV_PROXY: Node's fetch then goes through the proxy of Claude's code execution
+// (tested by Maria in claude.ai 2026-12-02). The allowed domain is set per account.
 chat = chat
-  .replace(/Alle kommandoene kjøres fra `som-og-snitt`:\n\n```\nnode[^\n]*\n```/,
-    'Alle kommandoene kjøres med skriptet i denne skillens mappe (Node 18 eller nyere):\n\n```\nnode <skillmappa>/scripts/garn.mjs <kommando>\n```\n\n' +
-    `Skriptet leser fra Supabase (${new URL(url).host}) og trenger nettilgang dit. Feiler det med en\n` +
-    'nettverksfeil, si det til Maria i én setning: kodekjøringen i Claude må få lov til å nå den\n' +
-    'adressen. Ikke svar fra hukommelsen i stedet.')
+  .replace(COMMAND,
+    'Alle kommandoene kjøres med skriptet i denne skillens mappe:\n\n```\nNODE_USE_ENV_PROXY=1 node <skillmappa>/scripts/garn.mjs <kommando>\n```\n\n' +
+    `Skriptet leser fra Supabase (${host}) og trenger nettilgang dit. Feiler det med en\n` +
+    `nettverksfeil (f.eks. 403 fra proxyen), si det til Maria kort, og ikke svar fra hukommelsen:\n` +
+    `- Privat konto: claude.ai › Settings › Capabilities › Create and edit files › Allowed websites:\n` +
+    `  legg til \`${host}\`.\n` +
+    `- Bedriftskonto (Team/Enterprise): en eier av organisasjonen legger det til under Organization\n` +
+    `  settings › Capabilities (nettverkstilgang: pakkebehandlere pluss egne domener).\n` +
+    `- Start en ny chat etterpå; endringen gjelder ifølge Anthropic bare nye samtaler.`)
   .trimEnd() + `
 
 ## Garn som ikke er i katalogen

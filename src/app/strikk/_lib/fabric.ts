@@ -34,8 +34,9 @@ function traits(members: FabricMember[]) {
   const main = members[0] ? mainFibre(members[0].yarn.fibers) : null
   return {
     halo: share(f => fibreFamily(f) === 'mohair'),
-    sheen: members.some(m => isEffectYarn(m.yarn)) ||
-      share(f => ['silke', 'viskose'].includes(fibreFamily(f))),
+    // Silk and viscose shine; glitter, sequins and metallic thread are their own trait.
+    sheen: share(f => ['silke', 'viskose'].includes(fibreFamily(f))),
+    effect: members.some(m => isEffectYarn(m.yarn)),
     elastic: main === null ? null : ELASTIC.has(main) ? true : DRAPEY.has(main) ? false : null,
   }
 }
@@ -67,6 +68,8 @@ export function compareFabric(original: FabricMember[], alternative: FabricMembe
   if (!o.halo && n.halo) notes.push('med mohairglorie')
   if (o.sheen && !n.sheen) notes.push('uten glans')
   if (!o.sheen && n.sheen) notes.push('med glans')
+  if (o.effect && !n.effect) notes.push('uten glitter/effekt')
+  if (!o.effect && n.effect) notes.push('med glitter/effekt')
   if (o.elastic === true && n.elastic === false) notes.push('faller mer og er mindre elastisk, vrangbord kan bli slappe')
   if (o.elastic === false && n.elastic === true) notes.push('mer elastisk, faller mindre')
   return { weightRatio, notes }

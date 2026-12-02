@@ -11,7 +11,7 @@ export const RECIPE_FILTER_SELECT =
   'strikk_size(id, position, label), ' +
   'strikk_yarn_line(id, position, color_group, yarn_id, skein_weight_g, yarn_name, brand, fiber, strands), ' +
   'strikk_yarn_amount(size_id, color_group, yarn_line_id, amount, amount_max, unit), ' +
-  'strikk_yarn_alternative(yarn_line_id, color_group, yarn_id, source)'
+  'strikk_yarn_alternative(yarn_line_id, color_group, yarn_id, source, strands)'
 
 export interface FilterRecipe {
   id: string

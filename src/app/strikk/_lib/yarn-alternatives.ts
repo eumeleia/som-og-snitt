@@ -3,15 +3,16 @@
 // så den kan testes uten database.
 import { fibreFamily, isEffectYarn, mainFibre, plasticPercent, type YarnRow } from './yarns'
 
-export const ALT_SOURCES = ['own_swatch', 'skaberglaede', 'pattern', 'drops', 'yarn_info', 'same_gauge', 'same_thickness'] as const
+export const ALT_SOURCES = ['own_swatch', 'skaberglaede', 'pattern', 'drops', 'yarn_info', 'same_gauge', 'same_thickness', 'same_metres'] as const
 export type AltSource = typeof ALT_SOURCES[number]
 
 // Høyest tillit først: egne strikkeprøver, Skaberglæde, oppskriftens egne alternativer,
 // DROPS (garnkombinasjonssiden og garngruppe-regelen slått sammen), garnets egne opplysninger
 // (f.eks. strikkefasthet med dobbel tråd hos forhandleren), lik strikkefasthet og
-// hovedfiber i katalogen, og til sist samme tykkelse (hovedfiber og løpelengde) i katalogen.
+// hovedfiber i katalogen, samme tykkelse (hovedfiber og løpelengde) i katalogen, og til sist samme
+// hovedfiber og løpelengde der strikkefastheten ikke er oppgitt (følgetråder som Fraya Charming).
 const SOURCE_RANK: Record<AltSource, number> = {
-  own_swatch: 0, skaberglaede: 1, pattern: 2, drops: 3, yarn_info: 4, same_gauge: 5, same_thickness: 6,
+  own_swatch: 0, skaberglaede: 1, pattern: 2, drops: 3, yarn_info: 4, same_gauge: 5, same_thickness: 6, same_metres: 7,
 }
 
 // Strikkefasthet er sjelden helt eksakt; innenfor denne mange masker per 10 cm regnes to
@@ -107,7 +108,11 @@ function resolveMembers(
 }
 
 export function rankAlternatives(args: {
+  // The gauge to match: one value (a recipe), or the low end of a yarn's range with
+  // targetGaugeMax the high end. Catalogue yarns match when the ranges overlap within the
+  // tolerances; the combination tables and swatches are matched against the middle, as before.
   targetGauge: number | null
+  targetGaugeMax?: number | null
   targetFibre: string | null
   // The yarn being replaced: catalogue yarns of its main fibre and thickness count too.
   targetYarn?: Pick<YarnRow, 'meterage_m' | 'skein_weight_g'> | null
@@ -116,8 +121,13 @@ export function rankAlternatives(args: {
   combos: RawCombo[]
   swatches: RawSwatch[]
   patternAlternativeYarnIds: string[]
+  // The pattern's own alternatives with their number of strands («dobbel Tynn silk mohair»).
+  patternAlternatives?: { yarnId: string; strands: number }[]
 }): Alternative[] {
-  const { targetGauge, targetFibre, excludeYarnId, catalogue, combos, swatches, patternAlternativeYarnIds } = args
+  const { targetFibre, excludeYarnId, catalogue, combos, swatches, patternAlternativeYarnIds } = args
+  const lo = args.targetGauge
+  const hi = lo === null ? null : args.targetGaugeMax ?? lo
+  const targetGauge = lo === null || hi === null ? null : (lo + hi) / 2
   const byId = new Map(catalogue.map(y => [y.id, y]))
   const out: Alternative[] = []
 
@@ -143,12 +153,13 @@ export function rankAlternatives(args: {
     })
   }
 
-  for (const yarnId of patternAlternativeYarnIds) {
-    if (yarnId === excludeYarnId) continue
+  const patternAlts = [...patternAlternativeYarnIds.map(yarnId => ({ yarnId, strands: 1 })), ...(args.patternAlternatives ?? [])]
+  for (const { yarnId, strands } of patternAlts) {
+    if (yarnId === excludeYarnId && strands === 1) continue
     const yarn = byId.get(yarnId)
     if (!yarn || !suggestable(yarn)) continue
     out.push({
-      source: 'pattern', members: [{ yarn, strands: 1 }],
+      source: 'pattern', members: [{ yarn, strands }],
       gauge_stitches_10cm: null, gauge_rows_10cm: null, needle_mm: null,
       note: 'Oppskriftens eget alternativ', source_url: null,
     })
@@ -158,26 +169,32 @@ export function rankAlternatives(args: {
     // Same gauge first, then those that only share the thickness.
     const byThickness: Alternative[] = []
     const target = args.targetYarn ? per50(args.targetYarn) : null
+    const byMetres: Alternative[] = []
     for (const y of catalogue) {
       if (y.id === excludeYarnId || !suggestable(y)) continue
       if (mainFibre(y.fibers) !== targetFibre) continue
-      const max = y.gauge_stitches_max ?? y.gauge_stitches_min
-      const sameGauge = y.gauge_stitches_min !== null && max !== null && targetGauge !== null &&
-        targetGauge >= y.gauge_stitches_min - GAUGE_TOLERANCE && targetGauge <= max + GAUGE_TOLERANCE
+      const ymin = y.gauge_stitches_min === null ? null : Number(y.gauge_stitches_min)
+      const ymax = ymin === null ? null : Number(y.gauge_stitches_max ?? ymin)
+      // The yarn's range, widened by the tolerance, overlaps the target range.
+      const overlaps = (tol: number) => ymin !== null && ymax !== null && lo !== null && hi !== null && lo <= ymax + tol && hi >= ymin - tol
       const mine = per50(y)
-      const nearGauge = y.gauge_stitches_min !== null && max !== null && targetGauge !== null &&
-        targetGauge >= y.gauge_stitches_min - THICKNESS_GAUGE_TOLERANCE && targetGauge <= max + THICKNESS_GAUGE_TOLERANCE
-      const sameThickness = nearGauge && target !== null && mine !== null && Math.abs(mine - target) / target <= METRES_TOLERANCE
-      if (!sameGauge && !sameThickness) continue
-      const list = sameGauge ? out : byThickness
+      const sameMetres = target !== null && mine !== null && Math.abs(mine - target) / target <= METRES_TOLERANCE
+      const sameGauge = overlaps(GAUGE_TOLERANCE)
+      const sameThickness = !sameGauge && overlaps(THICKNESS_GAUGE_TOLERANCE) && sameMetres
+      // No gauge on one side: the meterage alone, as a last resort.
+      const metresOnly = !sameGauge && !sameThickness && (ymin === null || lo === null) && sameMetres
+      if (!sameGauge && !sameThickness && !metresOnly) continue
+      const list = sameGauge ? out : sameThickness ? byThickness : byMetres
       list.push({
-        source: sameGauge ? 'same_gauge' : 'same_thickness', members: [{ yarn: y, strands: 1 }],
+        source: sameGauge ? 'same_gauge' : sameThickness ? 'same_thickness' : 'same_metres', members: [{ yarn: y, strands: 1 }],
         gauge_stitches_10cm: y.gauge_stitches_min, gauge_rows_10cm: null, needle_mm: y.needle_mm_min,
-        note: sameGauge ? 'Samme strikkefasthet og hovedfiber i katalogen' : 'Samme hovedfiber og løpelengde i katalogen; produsenten oppgir litt annen strikkefasthet',
+        note: sameGauge ? 'Samme strikkefasthet og hovedfiber i katalogen'
+          : sameThickness ? 'Samme hovedfiber og løpelengde i katalogen; produsenten oppgir litt annen strikkefasthet'
+          : 'Samme hovedfiber og løpelengde; strikkefasthet ikke oppgitt',
         source_url: null,
       })
     }
-    out.push(...byThickness)
+    out.push(...byThickness, ...byMetres)
   }
 
   const multi = new Set([...combos, ...swatches].flatMap(c => c.members.filter(m => m.strands > 1 && m.yarn_id).map(m => m.yarn_id!)))

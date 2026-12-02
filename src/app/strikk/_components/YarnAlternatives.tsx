@@ -9,8 +9,8 @@ import { formatRange, mainFibre, spellingKey, type YarnRow } from '../_lib/yarns
 import { RECIPE_FILTER_SELECT, type FilterRecipe } from '../_lib/recipe-filter'
 import {
   FACT_FIELDS, FACT_LABEL, HIT_GROUP, HIT_GROUP_LABEL, HIT_SOURCE_LABEL, factDiffs, formatPair, pairAlternatives, pairGaugeWithSource,
-  parsePair, recipeYarnSummary, recipesForGauge, recipesForPair, recipesForYarn, yarnFacts,
-  type HitGroup, type PairMember, type RecipeForYarn, type SourcedGauge,
+  parsePair, patternAltsForColour, recipeYarnSummary, recipesForGauge, recipesForPair, recipesForYarn, threadSwaps, yarnFacts,
+  type HitGroup, type PairMember, type RecipeForYarn, type SourcedGauge, type ThreadSwap,
 } from '../_lib/yarn-recipes'
 import type { StashRow } from '../_lib/stash'
 import YarnFavoriteStar from './YarnFavoriteStar'
@@ -20,7 +20,7 @@ import { MAX_STRANDS, MAX_YARNS, RULE_TEXT, estimateGauge, matchingSwatches, par
 
 const SOURCE_LABEL: Record<Alternative['source'], string> = {
   own_swatch: 'Egen strikkeprøve', skaberglaede: 'Skaberglæde', pattern: 'Oppskriftens alternativ',
-  drops: 'DROPS', yarn_info: 'Garnets opplysninger', same_gauge: 'Samme strikkefasthet', same_thickness: 'Samme tykkelse',
+  drops: 'DROPS', yarn_info: 'Garnets opplysninger', same_gauge: 'Samme strikkefasthet', same_thickness: 'Samme tykkelse', same_metres: 'Samme løpelengde',
 }
 
 function yarnLabel(y: YarnRow): string {
@@ -276,6 +276,29 @@ function GaugeCalculator({ yarns, swatches, onSwatchSaved }: {
   )
 }
 
+// A thread swap: the threads after the swap, what was swapped for what and why, and the fabric.
+function SwapCard({ s, ownedByYarn }: { s: ThreadSwap; ownedByYarn: Map<string, number> }) {
+  return (
+    <li className="rounded-xl border border-stone-200 bg-white p-3">
+      <p className="text-sm text-stone-800 break-words">
+        {s.members.map((m, i) => {
+          const owned = ownedByYarn.get(m.yarn.id) ?? 0
+          return <span key={i}>{i > 0 && ' + '}{yarnLabel(m.yarn)}{strandText(m)}{owned > 0 && <span className="text-emerald-700"> ({owned} på lager)</span>}</span>
+        })}
+      </p>
+      {s.swaps.map((w, i) => (
+        <div key={i} className="mt-1.5">
+          <p className="text-xs text-stone-500">Bytter {yarnLabel(w.from)} → {yarnLabel(w.to)} <span className="rounded-full bg-stone-100 text-stone-600 px-2 py-0.5 ml-1">{SOURCE_LABEL[w.source]}</span></p>
+          <Facts yarn={w.to} target={w.from} />
+        </div>
+      ))}
+      <p data-fabric className={`text-xs rounded px-2 py-1 mt-1.5 break-words ${s.fabric.notes.length ? 'text-amber-900 bg-amber-50' : 'text-emerald-900 bg-emerald-50'}`}>
+        Uttrykk: {s.fabric.notes.length ? s.fabric.notes.join(' · ') : 'som originalen'}
+      </p>
+    </li>
+  )
+}
+
 // Hits for a yarn or a pair, grouped by where they come from: the recipe's own yarn, the
 // recipe's own alternative, or a suggestion from the app (with its source).
 function RecipeHitList({ hits, byPair, onOpenPair }: {
@@ -435,11 +458,10 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
   const single = byYarn && !linked && thread1 && !thread2 ? thread1 : null
   const yarnAlternatives = useMemo<Alternative[] | null>(() => {
     if (goal !== 'yarn' || !single) return null
-    const target = single.gauge_stitches_min !== null
-      ? (single.gauge_stitches_min + (single.gauge_stitches_max ?? single.gauge_stitches_min)) / 2
-      : null
+    // The yarn's whole gauge range (Tilia 24–32 also finds Friendly at 32), not its middle.
     return rankAlternatives({
-      targetGauge: target, targetFibre: mainFibre(single.fibers), targetYarn: single, excludeYarnId: single.id,
+      targetGauge: single.gauge_stitches_min, targetGaugeMax: single.gauge_stitches_max,
+      targetFibre: mainFibre(single.fibers), targetYarn: single, excludeYarnId: single.id,
       catalogue: yarns, combos, swatches, patternAlternativeYarnIds: [],
     })
   }, [goal, single, yarns, combos, swatches])
@@ -460,19 +482,21 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
   const resolvedPairGauge: (SourcedGauge & { from: string }) | null = linkedPair && recipeGauge !== null ? { value: recipeGauge, source: 'same_gauge', from: 'oppskriften' }
     : tableGauge ? { ...tableGauge, from: tableGauge.source === 'own_swatch' ? 'strikkeprøven din' : 'kombinasjonstabellene' }
     : typedGauge !== null ? { value: typedGauge, source: 'same_gauge', from: 'det du skrev inn' } : null
-  const pairPatternAlts = useMemo(() => {
-    if (!pairRecipe || linked?.group === null || linked?.group === undefined) return []
-    const g = Number(linked.group)
-    const lineIds = new Set(pairRecipe.strikk_yarn_line.filter(l => l.color_group === g).map(l => l.id))
-    return pairRecipe.strikk_yarn_alternative
-      .filter(a => a.source === 'pattern' && a.yarn_id && (a.yarn_line_id ? lineIds.has(a.yarn_line_id) : a.color_group === g))
-      .map(a => a.yarn_id!)
+  // The pattern's own alternatives: for the whole colour (with strands) go with the other
+  // combinations and single yarns, those for one thread («bytt ut Paia med Sunday») are swaps.
+  const pairPattern = useMemo(() => {
+    if (!pairRecipe || linked?.group === null || linked?.group === undefined) return { whole: [], perThread: [] }
+    return patternAltsForColour(pairRecipe, Number(linked.group))
   }, [pairRecipe, linked])
   const pairResult = useMemo(() => {
     if (goal !== 'yarn' || !pair || !resolvedPairGauge) return null
-    return pairAlternatives({ members: pair, gauge: resolvedPairGauge.value, catalogue: yarns, combos, swatches, patternAlternativeYarnIds: pairPatternAlts })
+    return pairAlternatives({ members: pair, gauge: resolvedPairGauge.value, catalogue: yarns, combos, swatches, patternAlternatives: pairPattern.whole })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [goal, pairKey, resolvedPairGauge?.value, yarns, combos, swatches, pairPatternAlts])
+  }, [goal, pairKey, resolvedPairGauge?.value, yarns, combos, swatches, pairPattern])
+  // Needs no gauge for the pair: each thread is matched on its own.
+  const swaps = useMemo(() => (goal === 'yarn' && pair ? threadSwaps({ members: pair, catalogue: yarns, perThread: pairPattern.perThread, owned: ownedByYarn }) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [goal, pairKey, yarns, pairPattern, ownedByYarn])
   const pairRecipeHits = useMemo(() => {
     if (goal !== 'recipes' || !pair) return null
     return recipesForPair(recipes, pair, ctx, resolvedPairGauge)
@@ -610,14 +634,26 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
         </section>
       )}
       {pairResult && (
+        <section className="flex flex-col gap-2">
+          <h3 className="font-serif text-lg text-stone-700">Andre trådkombinasjoner ({pairResult.combinations.length})</h3>
+          {pairResult.combinations.length === 0 && <p className="text-sm text-stone-500">Ingen funnet.</p>}
+          <ul className="flex flex-col gap-2">
+            {ownedFirst(pairResult.combinations).map((a, i) => <AlternativeCard key={i} a={a} target={null} original={pairFabric} ownedByYarn={ownedByYarn} onYarnUpdated={onYarnUpdated} />)}
+          </ul>
+        </section>
+      )}
+      {swaps && (
+        <section data-thread-swaps className="flex flex-col gap-2">
+          <h3 className="font-serif text-lg text-stone-700">Trådbytte ({swaps.length})</h3>
+          <p className="text-xs text-stone-500">Én eller begge trådene byttet med garn av samme hovedfiber. Strikkefastheten for kombinasjonen er ikke prøvd: strikk en prøvelapp.</p>
+          {swaps.length === 0 && <p className="text-sm text-stone-500">Ingen funnet.</p>}
+          <ul className="flex flex-col gap-2">
+            {swaps.map((s, i) => <SwapCard key={i} s={s} ownedByYarn={ownedByYarn} />)}
+          </ul>
+        </section>
+      )}
+      {pairResult && (
         <>
-          <section className="flex flex-col gap-2">
-            <h3 className="font-serif text-lg text-stone-700">Andre trådkombinasjoner ({pairResult.combinations.length})</h3>
-            {pairResult.combinations.length === 0 && <p className="text-sm text-stone-500">Ingen funnet.</p>}
-            <ul className="flex flex-col gap-2">
-              {ownedFirst(pairResult.combinations).map((a, i) => <AlternativeCard key={i} a={a} target={null} original={pairFabric} ownedByYarn={ownedByYarn} onYarnUpdated={onYarnUpdated} />)}
-            </ul>
-          </section>
           <section className="flex flex-col gap-2">
             <h3 className="font-serif text-lg text-stone-700">Enkeltgarn med samme strikkefasthet ({pairResult.singles.length})</h3>
             {pairResult.singles.length === 0 && <p className="text-sm text-stone-500">Ingen funnet.</p>}
