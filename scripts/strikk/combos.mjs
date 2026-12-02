@@ -2,9 +2,11 @@
 // Skaberglæde og DROPS. See docs/strikk-innlesing.md.
 //   node --no-warnings --env-file=.env.local scripts/strikk/combos.mjs <command>
 //
-//   import <rå.json>   matcher kombinasjonenes garn mot katalogen, skriver
-//                       strikk/garn/combos-staged.json (klare + de som trenger garn)
-//   save <staged.json>  setter de klare kombinasjonene inn i databasen [--dry-run]
+//   import <rå.json> [--ut <fil>]
+//                       matcher kombinasjonenes garn mot katalogen, skriver
+//                       strikk/garn/combos-staged.json (eller --ut) (klare + de som trenger garn)
+//   save <staged.json>  setter de klare kombinasjonene inn i databasen [--dry-run]; en
+//                       kombinasjon med samme kilde-URL, strikkefasthet og garn hoppes over
 //   status              hvor mange kombinasjoner er klare, hvor mange mangler garn
 //
 // Reads with the anon key, writes with the service role key. No Claude API.
@@ -25,6 +27,7 @@ const OUT = 'strikk/garn'
 const STAGED = `${OUT}/combos-staged.json`
 const [cmd, arg] = process.argv.slice(2)
 const flag = name => process.argv.includes(name)
+const option = name => { const i = process.argv.indexOf(name); return i >= 0 ? process.argv[i + 1] ?? null : null }
 
 const anon = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY)
 const admin = () => createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
@@ -56,17 +59,28 @@ if (cmd === 'import') {
     if (complete) ready++; else needsYarn++
     return { ...c, members, status: complete ? 'ready' : 'needs_yarn' }
   })
-  writeFileSync(STAGED, JSON.stringify(staged, null, 1))
-  console.log(`${ready} kombinasjoner klare, ${needsYarn} mangler minst ett garn i katalogen → ${STAGED}`)
+  const out = option('--ut') ?? STAGED
+  writeFileSync(out, JSON.stringify(staged, null, 1))
+  console.log(`${ready} kombinasjoner klare, ${needsYarn} mangler minst ett garn i katalogen → ${out}`)
 }
 
 else if (cmd === 'save') {
   if (!arg || !existsSync(arg)) throw new Error('Oppgi strikk/garn/combos-staged.json')
   const staged = JSON.parse(readFileSync(arg, 'utf8'))
   const db = admin()
-  let saved = 0, skipped = 0
+  // Saving the same file twice, or a combination already saved from another file, would
+  // otherwise give the same suggestion twice.
+  const { data: existing, error: existingErr } = await anon.from('strikk_yarn_combo')
+    .select('source_url, gauge_stitches_10cm, strikk_yarn_combo_member(yarn_id, strands)')
+  if (existingErr) throw new Error(existingErr.message)
+  const key = c => [c.source_url ?? '', Number(c.gauge_stitches_10cm ?? -1),
+    (c.members ?? c.strikk_yarn_combo_member).map(m => `${m.yarn_id}x${m.strands}`).sort().join('+')].join('|')
+  const have = new Set(existing.map(key))
+  let saved = 0, skipped = 0, duplicates = 0
   for (const c of staged) {
     if (c.status !== 'ready') { skipped++; continue }
+    if (have.has(key(c))) { duplicates++; continue }
+    have.add(key(c))
     if (flag('--dry-run')) { saved++; continue }
     const { data: combo, error: comboErr } = await db.from('strikk_yarn_combo').insert({
       source: c.source, source_url: c.source_url ?? null, stitch_pattern: c.stitch_pattern ?? null,
@@ -80,7 +94,7 @@ else if (cmd === 'save') {
     if (memberErr) throw new Error(memberErr.message)
     saved++
   }
-  console.log(`${saved} kombinasjoner lagret, ${skipped} hoppet over (ikke klare)`)
+  console.log(`${saved} kombinasjoner ${flag('--dry-run') ? 'ville blitt ' : ''}lagret, ${skipped} hoppet over (ikke klare), ${duplicates} fantes fra før`)
 }
 
 else if (cmd === 'status') {
