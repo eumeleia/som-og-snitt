@@ -6,6 +6,7 @@ import { spellingKey, formatFibers, formatRange, plasticPercent, mainFibre } fro
 import { rankAlternatives, searchByGauge, parseGaugeQuery, strandText, gaugeWarning } from '../../src/app/strikk/_lib/yarn-alternatives.ts'
 import {
   recipesForYarn, recipesForPair, recipesForGauge, pairAlternatives, pairGaugeWithSource, recipeYarnSummary, patternAltsForColour, threadSwaps,
+  colourSections, colourGroupLabel,
   HIT_GROUP, HIT_GROUP_LABEL, HIT_SOURCE_LABEL,
 } from '../../src/app/strikk/_lib/yarn-recipes.ts'
 import { compareFabric } from '../../src/app/strikk/_lib/fabric.ts'
@@ -229,27 +230,51 @@ export async function main(argv, env) {
     const gauge = opt('fasthet') ? Number(String(opt('fasthet')).replace(',', '.')) : null
     if (opt('oppskrift')) {
       const r = oneRecipe(opt('oppskrift'))
-      const group = Number(opt('farge') ?? 0)
-      const lines = r.strikk_yarn_line.filter(l => l.color_group === group).sort((a, b) => a.position - b.position)
-      if (!lines.length || lines.some(l => !l.yarn_id)) { console.log(`Farge ${group} i ${r.title} har garn som ikke er koblet til katalogen.`); process.exit(2) }
-      const pair = lines.map(l => ({ yarnId: l.yarn_id, strands: l.strands ?? 1 }))
       const recipeGauge = gauge ?? (r.gauge_stitches_10cm !== null ? Number(r.gauge_stitches_10cm) : null)
       if (recipeGauge === null) { console.log('Oppskriften har ingen strikkefasthet; oppgi --fasthet N.'); process.exit(2) }
-      // The pattern's own alternatives: for the whole colour (with strands), or for one thread.
-      const pattern = patternAltsForColour(r, group)
-      const original = members(pair)
-      const need = opt('str') ? metresNeeded(r, group, opt('str')) : null
-      console.log(`${r.title}, farge ${group}: ${original.map(m => label(m.yarn) + strandText(m)).join(' + ')} · ${recipeGauge} m/10 cm`)
-      if (need?.error) console.log(need.error)
-      else if (need) console.log(`Originalen i str. ${need.size}: ${need.lines.map(l => l.text).join(' + ')}`)
-      if (pair.length === 1 && pair[0].strands === 1) {
-        const y = byId.get(pair[0].yarnId)
-        printAlternatives(rankAlternatives({ targetGauge: recipeGauge, targetFibre: mainFibre(y.fibers), targetYarn: y, excludeYarnId: y.id, catalogue: yarns, combos, swatches, patternAlternativeYarnIds: [], patternAlternatives: pattern.whole, original, owned }), original, need, recipeGauge)
+      // One block per colour section: the explicit --farge (unchanged, never merged with
+      // other colours even if they share its yarn), or every distinct yarn-setup in the
+      // recipe, each covering the colours that use it.
+      function printColourBlock(groups, lines, representativeGroup) {
+        const headerLabel = colourGroupLabel(groups)
+        if (!lines.length || lines.some(l => !l.yarn_id)) {
+          console.log(`${headerLabel.charAt(0).toUpperCase()}${headerLabel.slice(1)} i ${r.title} har garn som ikke er koblet til katalogen.`)
+          process.exit(2)
+        }
+        const pair = lines.map(l => ({ yarnId: l.yarn_id, strands: l.strands ?? 1 }))
+        // The pattern's own alternatives: for the whole colour (with strands), or for one thread.
+        const pattern = patternAltsForColour(r, representativeGroup)
+        const original = members(pair)
+        let need = null
+        console.log(`${r.title}, ${headerLabel}: ${original.map(m => label(m.yarn) + strandText(m)).join(' + ')} · ${recipeGauge} m/10 cm`)
+        if (opt('str')) {
+          for (const g of groups) {
+            const n = metresNeeded(r, g, opt('str'))
+            const tag = groups.length > 1 ? ` (farge ${g})` : ''
+            if (n.error) console.log(n.error + tag)
+            else { console.log(`Originalen i str. ${n.size}${tag}: ${n.lines.map(l => l.text).join(' + ')}`); need = need ?? n }
+          }
+        }
+        if (pair.length === 1 && pair[0].strands === 1) {
+          const y = byId.get(pair[0].yarnId)
+          printAlternatives(rankAlternatives({ targetGauge: recipeGauge, targetFibre: mainFibre(y.fibers), targetYarn: y, excludeYarnId: y.id, catalogue: yarns, combos, swatches, patternAlternativeYarnIds: [], patternAlternatives: pattern.whole, original, owned }), original, need, recipeGauge)
+        } else {
+          const res = pairAlternatives({ members: pair, gauge: recipeGauge, catalogue: yarns, combos, swatches, patternAlternatives: pattern.whole, owned })
+          console.log('\nAndre trådkombinasjoner:'); printAlternatives(res.combinations, original, need, recipeGauge)
+          console.log('\nTrådbytte:'); printSwaps(threadSwaps({ members: pair, catalogue: yarns, perThread: pattern.perThread, owned }), need)
+          console.log('\nEnkeltgarn (og oppskriftens egne alternativer):'); printAlternatives(res.singles, original, need, recipeGauge)
+        }
+      }
+      if (opt('farge')) {
+        const group = Number(opt('farge'))
+        const lines = r.strikk_yarn_line.filter(l => l.color_group === group).sort((a, b) => a.position - b.position)
+        printColourBlock([group], lines, group)
       } else {
-        const res = pairAlternatives({ members: pair, gauge: recipeGauge, catalogue: yarns, combos, swatches, patternAlternatives: pattern.whole, owned })
-        console.log('\nAndre trådkombinasjoner:'); printAlternatives(res.combinations, original, need, recipeGauge)
-        console.log('\nTrådbytte:'); printSwaps(threadSwaps({ members: pair, catalogue: yarns, perThread: pattern.perThread, owned }), need)
-        console.log('\nEnkeltgarn (og oppskriftens egne alternativer):'); printAlternatives(res.singles, original, need, recipeGauge)
+        const sections = colourSections(r)
+        sections.forEach(({ groups, lines }, i) => {
+          printColourBlock(groups, lines, groups[0])
+          if (i < sections.length - 1) console.log()
+        })
       }
     } else if (opt('garn')) {
       const a = oneYarn(opt('garn'), 'tråd 1')
@@ -264,7 +289,15 @@ export async function main(argv, env) {
         const pair = pairFrom(a, b)
         const g = gauge !== null ? { value: gauge, from: 'oppgitt' } : (() => { const t = pairGaugeWithSource(pair, combos, swatches); return t ? { value: t.value, from: t.source } : null })()
         console.log(`${label(a)} + ${label(b)} · ${g ? `${g.value} m/10 cm (${g.from})` : 'strikkefasthet ukjent'}`)
-        if (!g) { console.log('Strikkefastheten for paret finnes ikke i strikkeprøvene eller kombinasjonstabellene; oppgi --fasthet N.'); process.exit(2) }
+        if (!g) {
+          // No gauge for the pair and none given: thread swaps don't need one, so show
+          // those; combinations and single yarns do, so skip them rather than exit.
+          const swaps = threadSwaps({ members: pair, catalogue: yarns, owned })
+          if (!swaps.length) { console.log('Strikkefastheten for paret finnes ikke i strikkeprøvene eller kombinasjonstabellene; oppgi --fasthet N.'); process.exit(2) }
+          console.log('\nTrådbytte:'); printSwaps(swaps, null)
+          console.log('\n(Andre trådkombinasjoner og enkeltgarn krever strikkefasthet: oppgi --fasthet N.)')
+          return
+        }
         const res = pairAlternatives({ members: pair, gauge: g.value, catalogue: yarns, combos, swatches, owned })
         console.log('\nAndre trådkombinasjoner:'); printAlternatives(res.combinations, members(pair), null)
         console.log('\nTrådbytte:'); printSwaps(threadSwaps({ members: pair, catalogue: yarns, owned }), null)

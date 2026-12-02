@@ -113,6 +113,33 @@ function groupsOf(r: YarnRecipe): { group: number; lines: RecipeYarnLine[] }[] {
   return order.map(group => ({ group, lines: lines.filter(l => l.color_group === group) }))
 }
 
+// Colours that use the exact same yarn(s) and strand counts, merged into one section (an
+// uncatalogued line's own id breaks the match, so two "ikke i katalogen" colours never merge
+// by accident). Order of first appearance.
+export function colourSections(r: Pick<YarnRecipe, 'strikk_yarn_line'>): { groups: number[]; lines: RecipeYarnLine[] }[] {
+  const lines = [...r.strikk_yarn_line].sort((a, b) => a.position - b.position)
+  const order: number[] = []
+  for (const l of lines) if (!order.includes(l.color_group)) order.push(l.color_group)
+  const sections: { groups: number[]; lines: RecipeYarnLine[]; signature: string }[] = []
+  for (const group of order) {
+    const groupLines = lines.filter(l => l.color_group === group)
+    const signature = groupLines.map(l => `${l.yarn_id ?? `_${l.id}`}:${l.strands ?? 1}`).join('|')
+    const existing = sections.find(s => s.signature === signature)
+    if (existing) existing.groups.push(group)
+    else sections.push({ groups: [group], lines: groupLines, signature })
+  }
+  return sections.map(({ groups, lines }) => ({ groups, lines }))
+}
+
+// "farge 0" · "farge 0 og 3" · "farge 0, 3 og 4" · "farge 0–4" for three or more in a row.
+export function colourGroupLabel(groups: number[]): string {
+  const sorted = [...groups].sort((a, b) => a - b)
+  if (sorted.length === 1) return `farge ${sorted[0]}`
+  const contiguous = sorted.length >= 3 && sorted.every((g, i) => i === 0 || g === sorted[i - 1] + 1)
+  if (contiguous) return `farge ${sorted[0]}–${sorted[sorted.length - 1]}`
+  return `farge ${sorted.slice(0, -1).join(', ')} og ${sorted[sorted.length - 1]}`
+}
+
 // The main fibre a colour asks for: its first yarn's, from the catalogue or the pattern.
 function groupFibre(lines: RecipeYarnLine[], catalogue: Map<string, YarnRow>): string | null {
   const main = lines[0]

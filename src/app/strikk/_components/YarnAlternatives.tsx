@@ -301,10 +301,11 @@ function SwapCard({ s, ownedByYarn }: { s: ThreadSwap; ownedByYarn: Map<string, 
 
 // Hits for a yarn or a pair, grouped by where they come from: the recipe's own yarn, the
 // recipe's own alternative, a suggestion from the app (with its source), or a thread swap.
-function RecipeHitList({ hits, byPair, onOpenPair, ownedByYarn }: {
+function RecipeHitList({ hits, byPair, onOpenPair, onOpenSingle, ownedByYarn }: {
   hits: RecipeForYarn<FilterRecipe>[]
   byPair: boolean
   onOpenPair: (members: PairMember[], recipeId: string, group: number) => void
+  onOpenSingle: (yarnId: string) => void
   ownedByYarn: Map<string, number>
 }) {
   const grouped = new Map<HitGroup, RecipeForYarn<FilterRecipe>[]>()
@@ -338,6 +339,7 @@ function RecipeHitList({ hits, byPair, onOpenPair, ownedByYarn }: {
               }
               const pairLines = recipe.strikk_yarn_line.filter(l => l.color_group === best.colorGroup)
               const canOpenPair = !byPair && best.heldTogether && pairLines.length > 1 && pairLines.every(l => l.yarn_id)
+              const canOpenSingle = !byPair && !best.heldTogether && pairLines.length === 1 && pairLines[0].yarn_id && best.source !== 'recommended'
               return (
                 <li key={recipe.id} className="rounded-lg border border-stone-200 bg-white px-3 py-2 flex flex-col gap-0.5">
                   <Link href={`/strikk/oppskrifter/${recipe.id}`} className="text-sm text-stone-800 min-w-0 truncate hover:underline">{recipe.title}</Link>
@@ -350,6 +352,10 @@ function RecipeHitList({ hits, byPair, onOpenPair, ownedByYarn }: {
                   {canOpenPair && (
                     <button onClick={() => onOpenPair(pairLines.map(l => ({ yarnId: l.yarn_id!, strands: l.strands ?? 1 })), recipe.id, best.colorGroup)}
                       className="text-xs text-[#8B6340] underline self-start">Finn alternativer til paret</button>
+                  )}
+                  {canOpenSingle && (
+                    <button onClick={() => onOpenSingle(pairLines[0].yarn_id!)}
+                      className="text-xs text-[#8B6340] underline self-start">Finn alternativer til fargen</button>
                   )}
                 </li>
               )
@@ -451,6 +457,17 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
   }
 
   const byId = useMemo(() => new Map(yarns.map(y => [y.id, y])), [yarns])
+
+  function openSingle(yarnId: string) {
+    setLinked(null)
+    setThread1(byId.get(yarnId) ?? null)
+    setThread2(null)
+    setShowThread2(false)
+    setGoal('yarn')
+    setBy('yarn')
+    // A new history entry, so the back button returns to the recipe list it came from.
+    window.history.pushState(null, '', `/strikk/garnlager?tab=alternativ&t1=${yarnId}`)
+  }
 
   const ownedByYarn = useMemo(() => {
     const m = new Map<string, number>()
@@ -622,7 +639,7 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
           </ul>
         </section>
       )}
-      {singleRecipeHits && <RecipeHitList hits={singleRecipeHits} byPair={false} onOpenPair={openPair} ownedByYarn={ownedByYarn} />}
+      {singleRecipeHits && <RecipeHitList hits={singleRecipeHits} byPair={false} onOpenPair={openPair} onOpenSingle={openSingle} ownedByYarn={ownedByYarn} />}
 
       {/* ── A pair ── */}
       {pair && (
@@ -680,7 +697,7 @@ export default function YarnAlternatives({ yarns, stash, onYarnUpdated, onYarnAd
           </section>
         </>
       )}
-      {pairRecipeHits && <RecipeHitList hits={pairRecipeHits} byPair onOpenPair={openPair} ownedByYarn={ownedByYarn} />}
+      {pairRecipeHits && <RecipeHitList hits={pairRecipeHits} byPair onOpenPair={openPair} onOpenSingle={openSingle} ownedByYarn={ownedByYarn} />}
 
       {goal === 'calc' && (
         <GaugeCalculator yarns={yarns} swatches={swatches}

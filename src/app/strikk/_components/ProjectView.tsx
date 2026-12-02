@@ -34,13 +34,13 @@ import { fetchProjectBundle, OFFLINE_EVENT, ProjectMissingError } from '../_lib/
 import { formatPair, type PairMember } from '../_lib/yarn-recipes'
 import { announceTrash } from '@/lib/soppelkurv-client'
 
-// Colours knitted with a carry-along yarn whose yarns are all in the catalogue, as pairs
-// «Alternativ» can look up.
-function heldTogetherPairs(extraction: ExtractionData): { group: number; label: string | null; members: PairMember[] }[] {
+// Every colour whose yarns are all in the catalogue, as a pair (carry-along) or a single
+// yarn «Alternativ» can look up.
+function colourAlternativeLinks(extraction: ExtractionData): { group: number; label: string | null; members: PairMember[] }[] {
   const groups = [...new Set(extraction.yarn_lines.map(l => l.color_group))]
   return groups.flatMap(group => {
     const lines = extraction.yarn_lines.filter(l => l.color_group === group)
-    if (lines.length < 2 || lines.some(l => !l.yarn_id)) return []
+    if (!lines.length || lines.some(l => !l.yarn_id)) return []
     return [{ group, label: lines[0].color_label, members: lines.map(l => ({ yarnId: l.yarn_id!, strands: l.strands })) }]
   })
 }
@@ -586,10 +586,13 @@ function InfoView({ project, recipe, extraction, yarns, combos, swatches, yarnLi
               {!extraction && (
                 <button onClick={addLine} className="self-start text-sm text-stone-600 underline">Legg til garnlinje</button>
               )}
-              {project.oppskrift_id && extraction && heldTogetherPairs(extraction).map(p => (
-                <Link key={p.group} href={`/strikk/garnlager?tab=alternativ&pair=${formatPair(p.members)}&recipe=${project.oppskrift_id}&group=${p.group}`}
+              {project.oppskrift_id && extraction && colourAlternativeLinks(extraction).map(p => (
+                <Link key={p.group}
+                  href={p.members.length > 1
+                    ? `/strikk/garnlager?tab=alternativ&pair=${formatPair(p.members)}&recipe=${project.oppskrift_id}&group=${p.group}`
+                    : `/strikk/garnlager?tab=alternativ&t1=${p.members[0].yarnId}`}
                   className="self-start text-sm text-[#8B6340] underline">
-                  Finn alternativer til paret{p.label ? ` (${p.label})` : ''}
+                  Finn alternativer til {p.members.length > 1 ? 'paret' : 'garnet'}{p.label ? ` (${p.label})` : ''}
                 </Link>
               ))}
             </div>
