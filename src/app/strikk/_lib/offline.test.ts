@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { offlineReady, planSync, syncOffline, type ProjectBundle, type Store, type StoredBundle, type StoredPdf } from './offline'
+import { offlineReady, planSync, syncOffline, updateStoredPdf, type PdfCheckDeps, type ProjectBundle, type Store, type StoredBundle, type StoredPdf } from './offline'
 import { applyOps, type Op } from './markup-ops'
 import { signedInOrOffline } from '@/lib/offline-auth'
 import type { Project } from './projects'
@@ -116,5 +116,47 @@ describe('signedInOrOffline', () => {
     expect(signedInOrOffline(null, null)).toBe(false)
     expect(signedInOrOffline(null, { name: 'AuthApiError' } as never)).toBe(false)
     expect(signedInOrOffline({} as never, null)).toBe(true)
+  })
+})
+
+describe('updateStoredPdf', () => {
+  const stored: StoredPdf = { fileId: 'f1', bytes: new Uint8Array([1, 2, 3]).buffer, savedAt: '2026-12-01T00:00:00.000Z', sha256: 'aaa' }
+  function checkDeps(remote: string | null, local = 'aaa') {
+    const calls = { put: [] as StoredPdf[], downloads: 0, hashed: 0 }
+    const deps: PdfCheckDeps = {
+      remoteSha256: async () => remote,
+      localSha256: async () => { calls.hashed++; return local },
+      download: async () => { calls.downloads++; return new Uint8Array([9, 9]) },
+      put: async p => { calls.put.push(p) },
+      now: () => '2026-12-04T12:00:00.000Z',
+    }
+    return { deps, calls }
+  }
+
+  it('does nothing when Drive has no checksum', async () => {
+    const { deps, calls } = checkDeps(null)
+    expect(await updateStoredPdf(stored, 'a.pdf', deps)).toBe(false)
+    expect(calls).toEqual({ put: [], downloads: 0, hashed: 0 })
+  })
+  it('does nothing more when the checksum is the same and already kept', async () => {
+    const { deps, calls } = checkDeps('aaa')
+    expect(await updateStoredPdf(stored, 'a.pdf', deps)).toBe(false)
+    expect(calls).toEqual({ put: [], downloads: 0, hashed: 0 })
+  })
+  it('keeps the checksum of a copy stored without one, when the bytes match', async () => {
+    const { deps, calls } = checkDeps('bbb', 'bbb')
+    const old = { ...stored, sha256: undefined }
+    expect(await updateStoredPdf(old, 'a.pdf', deps)).toBe(false)
+    expect(calls.hashed).toBe(1)
+    expect(calls.downloads).toBe(0)
+    expect(calls.put).toEqual([{ ...old, sha256: 'bbb' }])
+  })
+  it('downloads, stores and answers true when Drive has another version', async () => {
+    const { deps, calls } = checkDeps('ccc')
+    expect(await updateStoredPdf(stored, 'a.pdf', deps)).toBe(true)
+    expect(calls.downloads).toBe(1)
+    expect(calls.put).toHaveLength(1)
+    expect(calls.put[0]).toMatchObject({ fileId: 'f1', savedAt: '2026-12-04T12:00:00.000Z', sha256: 'ccc' })
+    expect([...new Uint8Array(calls.put[0].bytes)]).toEqual([9, 9])
   })
 })

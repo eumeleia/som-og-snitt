@@ -113,3 +113,17 @@ export function parsePositionPatch(b: Record<string, unknown>):
   }
   return { patch }
 }
+
+// The database's answer, which arrives after the project is already shown from the copy
+// on this device. The reading position shown here always stays. Every field changed here
+// since the project opened stays too, because the answer may have been asked for before
+// that change was saved. The counters, their notes and counter_tables go together.
+export function mergeFreshProject(current: Project, fresh: Project, changedHere: ReadonlySet<keyof Project>): Project {
+  const out: Project = { ...fresh, last_page: current.last_page, last_offset: current.last_offset }
+  const counterKeys = ['counters', 'counter_notes', 'counter_tables'] as const
+  const countersChanged = counterKeys.some(k => changedHere.has(k))
+  const keep = (k: keyof Project) => { (out as unknown as Record<string, unknown>)[k] = current[k] }
+  for (const k of changedHere) keep(k)
+  if (countersChanged) counterKeys.forEach(keep)
+  return out
+}

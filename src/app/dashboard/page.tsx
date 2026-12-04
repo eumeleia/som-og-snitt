@@ -58,24 +58,44 @@ export default function DashboardHomePage() {
   const offlineIds = useOfflineReady()
 
   useEffect(() => {
+    let cancelled = false
+    let answered = false
+    // The projects in progress stored on this device, until (or instead of) the database's answer.
+    const fromDevice = () => {
+      if (!hasIndexedDb()) { setLoading(false); return }
+      void idbStore.listBundles().then(bundles => {
+        if (cancelled || answered) return
+        setStrikk(bundles.map(b => ({
+          ...b.project,
+          strikk_oppskrift: b.recipe ? { title: b.recipe.title ?? '', thumbnail_path: b.recipe.thumbnail_path, thumbnail_at: b.recipe.thumbnail_at } : null,
+        }) as unknown as ProjectListRow))
+        setLoading(false)
+      }).catch(() => { if (!cancelled) setLoading(false) })
+    }
+    // Without a network every query waits on the login refresh (about 50 s), so none is sent.
+    if (!navigator.onLine) {
+      fromDevice()
+      return () => { cancelled = true }
+    }
+    const slow = setTimeout(fromDevice, 3000)
     Promise.all([
       supabase.from('projects').select('id, created_at, last_opened_at, data').is('slettet_tid', null),
       supabase.from('strikk_project').select(PROJECT_LIST_SELECT).eq('status', 'in_progress'),
     ]).then(([syRes, strikkRes]) => {
+      if (cancelled) return
+      clearTimeout(slow)
       if (syRes.error) console.error('[dashboard] henting av syprosjekter feilet', syRes.error)
       else setSying((syRes.data as LandingProject[]) ?? [])
       if (strikkRes.error) {
         console.error('[dashboard] henting av strikkeprosjekter feilet', strikkRes.error)
-        // Without a network: the projects in progress stored on this device.
-        if (hasIndexedDb()) {
-          void idbStore.listBundles().then(bundles => setStrikk(bundles.map(b => ({
-            ...b.project,
-            strikk_oppskrift: b.recipe ? { title: b.recipe.title ?? '', thumbnail_path: b.recipe.thumbnail_path, thumbnail_at: b.recipe.thumbnail_at } : null,
-          }) as unknown as ProjectListRow))).catch(() => undefined)
-        }
-      } else setStrikk((strikkRes.data as unknown as ProjectListRow[]) ?? [])
+        fromDevice()
+        return
+      }
+      answered = true
+      setStrikk((strikkRes.data as unknown as ProjectListRow[]) ?? [])
       setLoading(false)
     })
+    return () => { cancelled = true; clearTimeout(slow) }
   }, [])
 
   function openSyProject(id: string) {

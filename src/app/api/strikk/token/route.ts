@@ -9,7 +9,8 @@ export async function GET() {
     const auth = await getStrikkOAuth2Client()
     const { token } = await auth.getAccessToken()
     if (!token) throw new Error('Kunne ikke hente access token')
-    return NextResponse.json({ accessToken: token }, { headers: { 'Cache-Control': 'no-store' } })
+    // expiresAt lets the browser keep the token until shortly before it runs out (drive.ts).
+    return NextResponse.json({ accessToken: token, expiresAt: auth.credentials.expiry_date ?? null }, { headers: { 'Cache-Control': 'no-store' } })
   } catch (err) {
     return driveErrorResponse(err, 'strikk/token')
   }

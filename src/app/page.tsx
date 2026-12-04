@@ -2,16 +2,13 @@
 
 import { useEffect } from 'react'
 import { useRouter } from 'next/navigation'
-import { supabase } from '@/lib/supabase'
-import { signedInOrOffline } from '@/lib/offline-auth'
+import { signedIn } from '@/lib/signed-in'
 
 export default function Home() {
   const router = useRouter()
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data: { session }, error }) => {
-      router.replace(signedInOrOffline(session, error) ? '/dashboard' : '/login')
-    })
+    void signedIn().then(ok => router.replace(ok ? '/dashboard' : '/login'))
   }, [router])
 
   return null

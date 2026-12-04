@@ -6,14 +6,14 @@ import Link from 'next/link'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { supabase } from '@/lib/supabase'
 import { storedToExtraction, type ExtractionData } from '../_lib/extraction'
-import { STATUSES, STATUS_LABEL, sortedYarn, startPosition, type Project, type ProjectStatus } from '../_lib/projects'
+import { STATUSES, STATUS_LABEL, mergeFreshProject, sortedYarn, startPosition, type Project, type ProjectStatus } from '../_lib/projects'
 import { amountForLine, formatAmountForLine } from '../_lib/project-amounts'
 import { comboFromRow, swatchFromRow } from '../_lib/combos'
 import { rankAlternatives, mainFibre, type Alternative, type RawCombo, type RawSwatch } from '../_lib/yarn-alternatives'
 import { applyOps, undoOps, type Counter, type CounterNote, type DocState, type Op, type Stroke, type Tool } from '../_lib/markup-ops'
 import { popStep, pushStep, readStack, writeStack, type UndoStep } from '../_lib/undo-stack'
 import { enqueue, pendingOps, subscribe, subscribeServerCounters, type QueueStatus } from '../_lib/project-save-queue'
-import { DriveAuthExpiredError, DriveFileMissingError, downloadPdf } from '../_lib/drive'
+import { DriveAuthExpiredError, DriveFileMissingError, downloadPdf, driveSha256, sha256Hex } from '../_lib/drive'
 import type { YarnRow } from '../_lib/yarns'
 import { findSizeMarks, type Measure, type PageText, type SizeMarks } from '../_lib/size-marks'
 import PdfPages, { MARKER_OPACITY, SIZE_MARK_COLOR, type PageSize } from './PdfPages'
@@ -28,8 +28,9 @@ import DriveExpired from './DriveExpired'
 import AssignedYarnStash from './AssignedYarnStash'
 import CompleteProjectModal from './CompleteProjectModal'
 import { PinToMenuButton, usePinState } from '@/components/PinToMenuButton'
-import { signedInOrOffline } from '@/lib/offline-auth'
-import { idbStore, hasIndexedDb, type ProjectBundle } from '../_lib/offline'
+import { signedIn } from '@/lib/signed-in'
+import { idbStore, hasIndexedDb, updateStoredPdf, type ProjectBundle } from '../_lib/offline'
+import { readLocalPosition, withLocalPosition, writeLocalPosition } from '../_lib/local-position'
 import { fetchProjectBundle, OFFLINE_EVENT, ProjectMissingError } from '../_lib/project-bundle'
 import { formatPair, type PairMember } from '../_lib/yarn-recipes'
 import { announceTrash } from '@/lib/soppelkurv-client'
@@ -192,24 +193,6 @@ function useWakeLock(active: boolean) {
 }
 
 // keepalive lets a position saved as the page is left still arrive.
-// With a network the PDF always comes from Disk (and replaces the stored copy of a
-// project in progress); without one, the copy stored on this device.
-async function pdfOnlineOrStored(fileId: string, fileName: string, inProgress: boolean): Promise<Uint8Array> {
-  try {
-    const bytes = await downloadPdf(fileId, fileName)
-    if (inProgress && hasIndexedDb()) {
-      idbStore.putPdf({ fileId, bytes: bytes.slice().buffer as ArrayBuffer, savedAt: new Date().toISOString() })
-        .catch(err => console.error('[offline] pdf', err))
-    }
-    return bytes
-  } catch (err) {
-    if (err instanceof DriveFileMissingError || !hasIndexedDb()) throw err
-    const stored = await idbStore.getPdf(fileId).catch(() => null)
-    if (!stored) throw err
-    return new Uint8Array(stored.bytes)
-  }
-}
-
 async function patchProject(id: string, body: Record<string, unknown>, keepalive = false) {
   const res = await fetch(`/api/strikk/projects/${id}`, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), keepalive,
@@ -242,7 +225,10 @@ type PdfState =
   | { kind: 'auth-expired' }
   | { kind: 'missing'; text: string }
 
-export default function ProjectView({ id, initialView }: { id: string; initialView?: 'info' | 'pdf' }) {
+// Fields of an open PdfView that the database's answer may replace, when none is changed here.
+const PDF_FIELDS: (keyof Project)[] = ['strokes', 'counters', 'counter_notes', 'counter_tables', 'current_page']
+
+export default function ProjectView({ id }: { id: string }) {
   const router = useRouter()
   const [authed, setAuthed] = useState(false)
   const [load, setLoad] = useState<LoadState>({ kind: 'loading' })
@@ -253,35 +239,48 @@ export default function ProjectView({ id, initialView }: { id: string; initialVi
   const [combos, setCombos] = useState<RawCombo[]>([])
   const [swatches, setSwatches] = useState<RawSwatch[]>([])
   const [yarnLines, setYarnLines] = useState<YarnLine[]>([])
-  const [view, setView] = useState<'info' | 'pdf'>(initialView ?? 'info')
-  // Without a network the page comes from the service worker, stored without its query
-  // string, so ?view=pdf is read from the address here as well.
+  const [view, setView] = useState<'info' | 'pdf'>('info')
+  // The page is static and may come from the service worker, stored without its query
+  // string, so ?view=pdf is read from the address.
   useEffect(() => {
     // The address can only be read after the first render.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (new URLSearchParams(window.location.search).get('view') === 'pdf') setView('pdf')
   }, [])
   const [error, setError] = useState('')
-  // Shown from the copy on this device, because the network failed.
+  // Shown from the copy on this device, because the network failed or is missing.
   const [offline, setOffline] = useState(false)
+  // Fields changed here since the project opened, kept when the database's answer comes.
+  const changedHere = useRef(new Set<keyof Project>())
+  const projectRef = useRef(project)
+  useLayoutEffect(() => { projectRef.current = project })
+  // Bumped when the database's strokes, counters and «Gjeldende side» may go into an open PdfView.
+  const [dbRevision, setDbRevision] = useState(0)
 
   // Keeps the stored copy up to date with what changes here (strokes, counters, name), so
-  // a later visit without a network shows it. Only for a project that is stored.
+  // a later visit without a network shows it: a second after a change, and at once when
+  // the app is hidden. Only for a project that is stored.
   useEffect(() => {
     if (!project || project.status !== 'in_progress' || !hasIndexedDb()) return
-    const t = setTimeout(() => {
+    const write = () => {
       idbStore.getBundle(id).then(b => {
         if (b) return idbStore.putBundle({ ...b, project, savedAt: new Date().toISOString() })
       }).catch(err => console.error('[offline] update', err))
-    }, 1000)
-    return () => clearTimeout(t)
+    }
+    const t = setTimeout(write, 1000)
+    const hidden = () => { if (document.visibilityState === 'hidden') write() }
+    document.addEventListener('visibilitychange', hidden)
+    return () => { clearTimeout(t); document.removeEventListener('visibilitychange', hidden) }
   }, [project, id])
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data, error }) => {
-      if (signedInOrOffline(data.session, error)) setAuthed(true)
+    let cancelled = false
+    void signedIn().then(ok => {
+      if (cancelled) return
+      if (ok) setAuthed(true)
       else router.replace('/login')
     })
+    return () => { cancelled = true }
   }, [router])
 
   useEffect(() => {
@@ -297,33 +296,76 @@ export default function ProjectView({ id, initialView }: { id: string; initialVi
       setSwatches(b.swatches.map(swatchFromRow))
       setLoad({ kind: 'ready' })
     }
+    // The copy on this device first, then the database in the background. The position
+    // saved on this device wins over both.
     ;(async () => {
-      setLoad({ kind: 'loading' })
+      changedHere.current = new Set()
+      const local = readLocalPosition(id)
+      const stored = hasIndexedDb() ? await idbStore.getBundle(id).catch(() => null) : null
+      if (cancelled) return
+      if (stored) show({ ...stored, project: withLocalPosition(stored.project, local) })
+      // Without a network every query waits on the login refresh (about 50 s).
+      if (stored && !navigator.onLine) { setOffline(true); return }
       try {
         const b = await fetchProjectBundle(id)
         if (cancelled) return
         setOffline(false)
-        show(b)
         // For «sist åpnet» on Hjem. Quiet: does not count as editing the project.
         patchProject(id, { opened: true }).catch(err => console.error('[strikk] opened', err))
-        if (b.project.status === 'in_progress' && hasIndexedDb()) {
-          idbStore.putBundle({ ...b, projectId: id, savedAt: new Date().toISOString() })
+        let fresh: ProjectBundle
+        if (!stored || !projectRef.current) {
+          fresh = { ...b, project: withLocalPosition(b.project, local) }
+          show(fresh)
+        } else {
+          const changed = changedHere.current
+          const merged = mergeFreshProject(projectRef.current, b.project, changed)
+          fresh = { ...b, project: merged }
+          setProject(merged)
+          if (!changed.has('strikk_project_yarn')) {
+            setYarnLines(sortedYarn(merged).map(l => ({ position: l.position, yarn_id: l.yarn_id, color_label: l.color_label })))
+          }
+          setRecipe(b.recipe)
+          setExtraction(b.stored ? storedToExtraction(b.stored) : null)
+          setYarns(b.yarns)
+          setCombos(b.combos.map(comboFromRow))
+          setSwatches(b.swatches.map(swatchFromRow))
+          if (!PDF_FIELDS.some(k => changed.has(k))) setDbRevision(r => r + 1)
+        }
+        if (fresh.project.status === 'in_progress' && hasIndexedDb()) {
+          idbStore.putBundle({ ...fresh, projectId: id, savedAt: new Date().toISOString() })
             .then(() => window.dispatchEvent(new Event(OFFLINE_EVENT)))
             .catch(err => console.error('[offline] save', err))
         }
       } catch (err) {
         if (cancelled) return
-        // Without a network: the copy stored on this device, if the project is in progress.
-        const stored = err instanceof ProjectMissingError || !hasIndexedDb() ? null : await idbStore.getBundle(id).catch(() => null)
-        if (cancelled) return
-        if (stored) { setOffline(true); show(stored); return }
+        if (err instanceof ProjectMissingError) {
+          if (stored) {
+            idbStore.deleteBundle(id)
+              .then(() => window.dispatchEvent(new Event(OFFLINE_EVENT)))
+              .catch(e => console.error('[offline] delete', e))
+          }
+          setLoad({ kind: 'error', text: err.message })
+          return
+        }
+        if (stored) { setOffline(true); return }
         setLoad({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
       }
     })()
     return () => { cancelled = true }
   }, [authed, id])
 
+  function markChanged(patch: Partial<Project>) {
+    for (const k of Object.keys(patch)) changedHere.current.add(k as keyof Project)
+  }
+
+  // A change already saved, by PdfView or the cover picture.
+  function savedHere(patch: Partial<Project>) {
+    markChanged(patch)
+    setProject(p => (p ? { ...p, ...patch } : p))
+  }
+
   async function save(body: Record<string, unknown>, optimistic: Partial<Project>) {
+    markChanged(optimistic)
     setProject(p => (p ? { ...p, ...optimistic } : p))
     try {
       await patchProject(id, body)
@@ -333,6 +375,7 @@ export default function ProjectView({ id, initialView }: { id: string; initialVi
   }
 
   function saveYarnLines(next: YarnLine[]) {
+    changedHere.current.add('strikk_project_yarn')
     setYarnLines(next)
     void save({ yarnLines: next }, {})
   }
@@ -372,7 +415,7 @@ export default function ProjectView({ id, initialView }: { id: string; initialVi
           yarnLines={yarnLines}
           error={error}
           onSave={save}
-          onSaved={patch => setProject(p => (p ? { ...p, ...patch } : p))}
+          onSaved={savedHere}
           onSaveYarnLines={saveYarnLines}
           onYarnUpdated={(yarnId, patch) => setYarns(ys => ys.map(y => (y.id === yarnId ? { ...y, ...patch } : y)))}
           onOpenPdf={() => setView('pdf')}
@@ -384,7 +427,8 @@ export default function ProjectView({ id, initialView }: { id: string; initialVi
           project={project}
           recipe={recipe}
           sizeLabels={extraction?.sizes.map(s => s.label) ?? []}
-          onSaved={patch => setProject(p => (p ? { ...p, ...patch } : p))}
+          dbRevision={dbRevision}
+          onSaved={savedHere}
           onBack={() => setView('info')}
         />
       )}
@@ -677,11 +721,14 @@ async function readSizeMarks(doc: PDFDocumentProxy, labels: string[], k: number,
   return findSizeMarks(pages, labels, k, measure)
 }
 
-function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
+function PdfView({ projectId, project, recipe, sizeLabels, dbRevision, onSaved, onBack }: {
   projectId: string
   project: Project
   recipe: { title: string | null; drive_file_id: string; file_name: string } | null
   sizeLabels: string[]
+  // Changes when project holds the database's strokes, counters and «Gjeldende side» and
+  // nothing of them was changed here.
+  dbRevision: number
   // What this view saved on its own (position, «Gjeldende side»), so reopening it starts right.
   onSaved: (patch: Partial<Project>) => void
   onBack: () => void
@@ -703,8 +750,20 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
   const onPlaced = useCallback(() => setPlaced(true), [])
   const [currentPage, setCurrentPage] = useState<number | null>(project.current_page)
   const [pageError, setPageError] = useState<string | null>(null)
+  const [pdfChanged, setPdfChanged] = useState(false)
+
+  // The database's answer, followed during render (not in an effect).
+  const [seenRevision, setSeenRevision] = useState(dbRevision)
+  if (dbRevision !== seenRevision) {
+    setSeenRevision(dbRevision)
+    setState(applyOps(
+      { strokes: project.strokes as Stroke[], counters: project.counters as Counter[], notes: (project.counter_notes ?? []) as CounterNote[] }, pendingOps(projectId),
+    ))
+    setCurrentPage(project.current_page)
+  }
 
   useSavePosition(placed, project.last_page ? { page: project.last_page, offset: project.last_offset ?? 0 } : null, (p, keepalive) => {
+    writeLocalPosition(projectId, p)
     onSaved({ last_page: p.page, last_offset: p.offset })
     patchProject(projectId, { last_page: p.page, last_offset: p.offset }, keepalive).catch(err => console.error('[strikk] position', err))
   })
@@ -797,18 +856,47 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
     else setSizeMessage(null)
   }
 
+  // A project in progress opens its PDF from this device and checks Drive for a new
+  // version in the background. Others, and one not stored yet, come from Drive.
   useEffect(() => {
     if (!recipe?.drive_file_id) return
     let cancelled = false
+    const { drive_file_id: fileId, file_name: fileName } = recipe
+    const keep = project.status === 'in_progress' && hasIndexedDb()
     ;(async () => {
       try {
-        setPdf({ kind: 'loading', text: 'Henter PDF fra Disk …' })
-        const bytes = await pdfOnlineOrStored(recipe.drive_file_id, recipe.file_name, project.status === 'in_progress')
+        const stored = keep ? await idbStore.getPdf(fileId).catch(() => null) : null
         if (cancelled) return
+        let bytes: Uint8Array
+        if (stored) {
+          // pdf.js takes over (detaches) the bytes it gets, so it gets a copy.
+          bytes = new Uint8Array(stored.bytes.slice(0))
+        } else {
+          setPdf({ kind: 'loading', text: 'Henter PDF fra Disk …' })
+          bytes = await downloadPdf(fileId, fileName)
+          if (cancelled) return
+          if (keep) {
+            const copy = bytes.slice().buffer as ArrayBuffer
+            sha256Hex(new Blob([copy]))
+              .then(sha256 => idbStore.putPdf({ fileId, bytes: copy, savedAt: new Date().toISOString(), sha256 }))
+              .then(() => window.dispatchEvent(new Event(OFFLINE_EVENT)))
+              .catch(err => console.error('[offline] pdf', err))
+          }
+        }
         setPdf({ kind: 'loading', text: 'Åpner PDF …' })
         const opened = await openPdf(bytes)
         if (cancelled) { void opened.doc.destroy(); return }
         setPdf({ kind: 'ready', doc: opened.doc, sizes: opened.sizes })
+        if (stored && navigator.onLine) {
+          updateStoredPdf(stored, fileName, {
+            remoteSha256: driveSha256,
+            localSha256: b => sha256Hex(new Blob([b])),
+            download: downloadPdf,
+            put: p => idbStore.putPdf(p),
+          })
+            .then(changed => { if (changed && !cancelled) setPdfChanged(true) })
+            .catch(err => console.error('[offline] pdf check', err))
+        }
       } catch (err) {
         if (cancelled) return
         if (err instanceof DriveAuthExpiredError) setPdf({ kind: 'auth-expired' })
@@ -994,7 +1082,7 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
           )}
         </div>
 
-        {(sizeMessage || pinError || pageError || brokenPages.length > 0) && (
+        {(sizeMessage || pinError || pageError || pdfChanged || brokenPages.length > 0) && (
           // At the bottom, above the counters. While a sheet is up, the errors of «Sett her» and
           // «Fest til meny» would be hidden behind it, so then under the top bar. Taps go through.
           <div data-messages className="absolute inset-x-0 z-[35] flex flex-col items-center gap-1.5 px-4 pointer-events-none"
@@ -1009,6 +1097,12 @@ function PdfView({ projectId, project, recipe, sizeLabels, onSaved, onBack }: {
             {pageError && <span role="alert" className="max-w-full px-3 py-1.5 rounded-2xl bg-red-700 text-white text-xs shadow-md">{pageError}</span>}
             {pinError && <span role="alert" className="max-w-full px-3 py-1.5 rounded-2xl bg-red-700 text-white text-xs shadow-md">{pinError}</span>}
             {sizeMessage && <span role="status" className="max-w-full px-3 py-1.5 rounded-2xl bg-stone-700 text-white text-xs shadow-md">{sizeMessage}</span>}
+            {pdfChanged && (
+              <span role="status" className="pointer-events-auto max-w-full px-3 py-1.5 rounded-2xl bg-stone-700 text-white text-xs shadow-md flex items-center gap-2">
+                Oppskriften er endret på Disk.
+                <button type="button" onClick={() => location.reload()} className="underline font-medium">Vis ny versjon</button>
+              </span>
+            )}
           </div>
         )}
 

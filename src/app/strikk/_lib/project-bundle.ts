@@ -11,12 +11,34 @@ import { hasIndexedDb, idbStore, syncOffline, type ProjectBundle, type SyncResul
 
 export class ProjectMissingError extends Error {}
 
-export async function fetchProjectBundle(id: string): Promise<ProjectBundle> {
-  const { data: p, error: pErr } = await supabase.from('strikk_project').select(PROJECT_SELECT).eq('id', id).maybeSingle()
+export interface Catalog { yarns: YarnRow[]; combos: ComboRow[]; swatches: SwatchRow[] }
+
+export async function fetchCatalog(): Promise<Catalog> {
+  const [yRes, comboRes, swatchRes] = await Promise.all([
+    supabase.from('strikk_yarn').select('*'),
+    supabase.from('strikk_yarn_combo').select(COMBO_SELECT),
+    supabase.from('strikk_swatch').select(SWATCH_SELECT),
+  ])
+  if (yRes.error) throw new Error(yRes.error.message)
+  return {
+    yarns: (yRes.data ?? []) as YarnRow[],
+    combos: comboRes.error ? [] : (comboRes.data as unknown as ComboRow[] ?? []),
+    swatches: swatchRes.error ? [] : (swatchRes.data as unknown as SwatchRow[] ?? []),
+  }
+}
+
+// The project, its counters and the catalogue in one round, then the recipe. The sync
+// passes one catalogue promise for all projects.
+export async function fetchProjectBundle(id: string, catalog: Promise<Catalog> = fetchCatalog()): Promise<ProjectBundle> {
+  // Rejections are seen at the await below; this keeps an early one from going unhandled.
+  catalog.catch(() => undefined)
+  const [{ data: p, error: pErr }, fromTables] = await Promise.all([
+    supabase.from('strikk_project').select(PROJECT_SELECT).eq('id', id).maybeSingle(),
+    loadCounters(supabase, id),
+  ])
   if (pErr) throw new Error(pErr.message)
   if (!p) throw new ProjectMissingError('Fant ikke prosjektet. Det kan være slettet.')
   const project = p as unknown as Project
-  const fromTables = await loadCounters(supabase, id)
   if (fromTables) {
     project.counters = fromTables.counters
     project.counter_notes = fromTables.notes
@@ -38,22 +60,12 @@ export async function fetchProjectBundle(id: string): Promise<ProjectBundle> {
       }
     }
   }
-  const [yRes, comboRes, swatchRes] = await Promise.all([
-    supabase.from('strikk_yarn').select('*'),
-    supabase.from('strikk_yarn_combo').select(COMBO_SELECT),
-    supabase.from('strikk_swatch').select(SWATCH_SELECT),
-  ])
-  if (yRes.error) throw new Error(yRes.error.message)
-  return {
-    project, recipe, stored,
-    yarns: (yRes.data ?? []) as YarnRow[],
-    combos: comboRes.error ? [] : (comboRes.data as unknown as ComboRow[] ?? []),
-    swatches: swatchRes.error ? [] : (swatchRes.data as unknown as SwatchRow[] ?? []),
-  }
+  return { project, recipe, stored, ...(await catalog) }
 }
 
 async function listInProgress(): Promise<string[]> {
   const { data, error } = await supabase.from('strikk_project').select('id').eq('status', 'in_progress')
+    .order('last_opened_at', { ascending: false, nullsFirst: false })
   if (error) throw new Error(error.message)
   return (data ?? []).map(r => r.id as string)
 }
@@ -75,13 +87,18 @@ async function warmServiceWorker(projectIds: string[]) {
 export const OFFLINE_EVENT = 'strikk-offline-changed'
 let running: Promise<SyncResult | null> | null = null
 
-// Runs at most once at a time; does nothing without a network.
+// Runs at most once at a time; does nothing without a network or a login. Signed out,
+// the database answers with an empty list, and planSync would then delete every copy.
 export function runOfflineSync(): Promise<SyncResult | null> {
   if (running) return running
   if (typeof navigator === 'undefined' || !navigator.onLine || !hasIndexedDb()) return Promise.resolve(null)
   running = (async () => {
     try {
-      const result = await syncOffline({ store: idbStore, listInProgress, loadBundle: fetchProjectBundle, downloadPdf })
+      const { data: { session } } = await supabase.auth.getSession()
+      if (!session) return null
+      let catalog: Promise<Catalog> | null = null
+      const loadBundle = (id: string) => fetchProjectBundle(id, catalog ??= fetchCatalog())
+      const result = await syncOffline({ store: idbStore, listInProgress, loadBundle, downloadPdf })
       window.dispatchEvent(new Event(OFFLINE_EVENT))
       await warmServiceWorker(result.saved).catch(err => console.error('[offline] warm', err))
       return result

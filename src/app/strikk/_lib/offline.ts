@@ -1,6 +1,7 @@
 // Offline for pågående strikkeprosjekter: prosjektet, oppskriften, garnet og PDF-en lagres
-// på enheten mens appen er på nett, og brukes derfra bare når nettet mangler. Lagret data
-// for et prosjekt som ikke lenger er pågående, slettes ved neste synk.
+// på enheten mens appen er på nett. ProjectView viser kopien først og henter databasen og
+// sjekksummen på Disk i bakgrunnen. Lagret data for et prosjekt som ikke lenger er
+// pågående, slettes ved neste synk.
 //
 // Store is an interface so the sync can be tested with an in-memory store; the app uses
 // IndexedDB (idbStore below).
@@ -28,7 +29,8 @@ export interface ProjectBundle {
 }
 
 export interface StoredBundle extends ProjectBundle { projectId: string; savedAt: string }
-export interface StoredPdf { fileId: string; bytes: ArrayBuffer; savedAt: string }
+// sha256: Drive's sha256Checksum of the stored bytes (lowercase hex), once known.
+export interface StoredPdf { fileId: string; bytes: ArrayBuffer; savedAt: string; sha256?: string }
 
 export interface Store {
   getBundle(projectId: string): Promise<StoredBundle | null>
@@ -96,6 +98,31 @@ export async function syncOffline(deps: SyncDeps): Promise<SyncResult> {
     } catch { /* tried again at the next sync */ }
   }
   return result
+}
+
+export interface PdfCheckDeps {
+  remoteSha256(fileId: string, fileName: string): Promise<string | null>
+  // For a copy stored before sha256 was kept, so it is not downloaded again for nothing.
+  localSha256(bytes: ArrayBuffer): Promise<string>
+  download(fileId: string, fileName: string): Promise<Uint8Array>
+  put(p: StoredPdf): Promise<void>
+  now?: () => string
+}
+
+// Compares the stored PDF with the file on Drive. Returns true when Drive had a new
+// version, which is then stored.
+export async function updateStoredPdf(stored: StoredPdf, fileName: string, deps: PdfCheckDeps): Promise<boolean> {
+  const remote = await deps.remoteSha256(stored.fileId, fileName)
+  if (!remote) return false
+  const local = stored.sha256 ?? await deps.localSha256(stored.bytes)
+  if (local === remote) {
+    if (stored.sha256 !== remote) await deps.put({ ...stored, sha256: remote })
+    return false
+  }
+  const bytes = await deps.download(stored.fileId, fileName)
+  const now = deps.now ?? (() => new Date().toISOString())
+  await deps.put({ fileId: stored.fileId, bytes: bytes.slice().buffer as ArrayBuffer, savedAt: now(), sha256: remote })
+  return true
 }
 
 // Projects ready to open without a network: stored with their PDF.

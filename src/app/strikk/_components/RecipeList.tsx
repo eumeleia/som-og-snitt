@@ -112,7 +112,7 @@ export default function RecipeList() {
         setConnection(s.connected ? { kind: 'connected', email: s.email ?? null } : { kind: 'disconnected' })
         if (!s.connected) return
         // A refresh token Google has revoked still reads as connected; this catches it.
-        getAccessToken().catch(err => {
+        getAccessToken({ fresh: true }).catch(err => {
           if (!cancelled && err instanceof DriveAuthExpiredError) setConnection({ kind: 'disconnected' })
         })
         syncDriveNames().then(renamed => {

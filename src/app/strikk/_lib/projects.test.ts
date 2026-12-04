@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { parsePositionPatch, sortByLastOpened, startPosition } from './projects'
+import { mergeFreshProject, parsePositionPatch, sortByLastOpened, startPosition, type Project } from './projects'
 
 describe('startPosition', () => {
   it('opens at the top of «Gjeldende side» when it is set', () => {
@@ -42,5 +42,42 @@ describe('sortByLastOpened', () => {
     const list = [p('a', null, '2026-11-01', '2026-11-01'), p('b', null, '2026-10-01', '2026-11-11'), p('c', null, '2026-11-05')]
     expect(sortByLastOpened(list, x => x.updated_at).map(x => x.id)).toEqual(['b', 'c', 'a'])
     expect(sortByLastOpened(list).map(x => x.id)).toEqual(['c', 'a', 'b'])
+  })
+})
+
+describe('mergeFreshProject', () => {
+  const base: Project = {
+    id: 'p', name: 'Genser', oppskrift_id: null, size_index: null, size_label: null, needles: null, status: 'in_progress',
+    start_date: null, end_date: null, notes: null, sort_order: 0, strokes: [], counters: [], counter_notes: [], counter_tables: true,
+    version: 1, created_at: '', updated_at: '', last_page: 3, last_offset: 0.4, current_page: 2, cover_path: null, cover_at: null,
+    last_opened_at: null, strikk_project_yarn: [],
+  }
+  const here: Project = { ...base, strokes: ['here'], counters: ['here'], counter_notes: ['here'], current_page: 5, name: 'Genser her' }
+  const fresh: Project = {
+    ...base, strokes: ['db'], counters: ['db'], counter_notes: ['db'], counter_tables: true, current_page: 7,
+    last_page: 10, last_offset: 0.9, name: 'Genser db', version: 4,
+  }
+
+  it('takes the database when nothing was changed here, but keeps the reading position', () => {
+    const out = mergeFreshProject(here, fresh, new Set())
+    expect(out).toEqual({ ...fresh, last_page: 3, last_offset: 0.4 })
+  })
+  it('keeps strokes and «Gjeldende side» changed here', () => {
+    const out = mergeFreshProject(here, fresh, new Set<keyof Project>(['strokes', 'current_page']))
+    expect(out.strokes).toEqual(['here'])
+    expect(out.current_page).toBe(5)
+    expect(out.counters).toEqual(['db'])
+    expect(out.version).toBe(4)
+  })
+  it('keeps the counters, their notes and counter_tables together', () => {
+    const out = mergeFreshProject({ ...here, counter_tables: false }, fresh, new Set<keyof Project>(['counters']))
+    expect(out.counters).toEqual(['here'])
+    expect(out.counter_notes).toEqual(['here'])
+    expect(out.counter_tables).toBe(false)
+    expect(out.strokes).toEqual(['db'])
+  })
+  it('keeps any other field changed here', () => {
+    expect(mergeFreshProject(here, fresh, new Set<keyof Project>(['name'])).name).toBe('Genser her')
+    expect(mergeFreshProject(here, fresh, new Set()).name).toBe('Genser db')
   })
 })

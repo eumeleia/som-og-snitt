@@ -9,9 +9,15 @@ export const viewport: Viewport = {
   viewportFit: 'cover',
 }
 
-export default async function StrikkProjectPage({ params, searchParams }: PageProps<'/strikk/prosjekt/[id]'>) {
+// No paths at build time: each project page is made static the first time it is visited
+// (node_modules/next/dist/docs/01-app/03-api-reference/04-functions/generate-static-params.md),
+// so it is served from the cache instead of rendered per request. ProjectView reads
+// ?view=pdf from the address itself.
+export function generateStaticParams() {
+  return []
+}
+
+export default async function StrikkProjectPage({ params }: PageProps<'/strikk/prosjekt/[id]'>) {
   const { id } = await params
-  const sp = await searchParams
-  const initialView = sp.view === 'pdf' ? 'pdf' : undefined
-  return <ProjectView id={id} initialView={initialView} />
+  return <ProjectView id={id} />
 }

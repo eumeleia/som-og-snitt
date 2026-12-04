@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from 'next'
 import { Cormorant_Garamond, Lato } from 'next/font/google'
 import { Polyfills } from '@/components/Polyfills'
 import { ServiceWorker } from '@/components/ServiceWorker'
+import { OfflineSync } from '@/components/OfflineSync'
 import { modeBootScript } from '@/lib/mode-core'
 import './globals.css'
 
@@ -43,6 +44,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="min-h-full antialiased">
         <Polyfills />
         <ServiceWorker />
+        <OfflineSync />
         {children}
       </body>
     </html>

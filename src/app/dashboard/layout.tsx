@@ -9,7 +9,6 @@ import { NavIcon } from './_shared/DashboardIcons'
 import { SidebarContent } from './_shared/DashboardNav'
 import { MobileBottomBar, ModeRouteSync, ModeTabs } from './_shared/ModeNav'
 import { isMode, syncModeFromUser } from '@/lib/mode'
-import { runOfflineSync } from '@/app/strikk/_lib/project-bundle'
 import { useMarkInApp } from '@/lib/in-app-history'
 import UndoTrashToast from '@/components/UndoTrashToast'
 
@@ -51,15 +50,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       const emailPrefix = user.email?.split('@')[0] ?? ''
       if (emailPrefix) setUserName(emailPrefix)
     })
-  }, [])
-
-  // Keeps the knitting projects in progress on this device for use without a network:
-  // when the app opens, and when the network comes back.
-  useEffect(() => {
-    void runOfflineSync()
-    const again = () => { void runOfflineSync() }
-    window.addEventListener('online', again)
-    return () => window.removeEventListener('online', again)
   }, [])
 
   useEffect(() => {

@@ -3,7 +3,7 @@
 import { Suspense, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
-import { loadPins, OPEN_SY_PROJECT_EVENT, PIN_EVENT, type MenuPin } from '@/lib/menu-pin'
+import { loadPins, OPEN_SY_PROJECT_EVENT, PIN_EVENT, storedPins, type MenuPin } from '@/lib/menu-pin'
 import { NavIcon, type IconName } from './DashboardIcons'
 import { STRIKK_NAV, STRIKK_TOOLS } from '@/app/strikk/sections'
 import { OverviewMenuRow } from '@/app/strikk/_components/OverviewButton'
@@ -177,11 +177,20 @@ function PinnedShortcuts({ onNavigate }: { onNavigate: () => void }) {
 
   useEffect(() => {
     let alive = true
+    // The stored pins at once, also without a network. Not in the first render: the
+    // server has no localStorage, and the markup would not match when hydrating.
+    queueMicrotask(() => { if (alive) setPins(p => (p.length ? p : storedPins())) })
     const read = () => { void loadPins().then(p => { if (alive) setPins(p) }) }
     read()
     window.addEventListener(PIN_EVENT, read)
     return () => { alive = false; window.removeEventListener(PIN_EVENT, read) }
   }, [])
+
+  // The pinned knitting project's page is fetched ahead, so it opens at once.
+  const strikkPin = pins.find(p => p.kind === 'strikk')?.projectId
+  useEffect(() => {
+    if (strikkPin) router.prefetch(`/strikk/prosjekt/${strikkPin}?view=pdf`)
+  }, [strikkPin, router])
 
   if (!pins.length) return null
 

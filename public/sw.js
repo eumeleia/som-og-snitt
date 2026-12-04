@@ -2,8 +2,9 @@
 // network, for the knitting projects in progress (src/app/strikk/_lib/offline.ts keeps
 // their data and PDFs in IndexedDB).
 //
-// With a network the app always gets the latest version: pages and data come from the
-// network, and the stored copy is used only when the network fails. Files under
+// Pages come from the network. When a stored copy exists and the network has not answered
+// within 3 s (weak network), or fails, the copy is shown; a later answer is still stored
+// for next time. Data always comes from the network. Files under
 // /_next/static/ have a hash in their name, so a stored one is never out of date; a new
 // deploy brings new names. Files not used for 30 days are removed.
 
@@ -64,19 +65,36 @@ async function prune() {
 // Pages are stored by path: /strikk/prosjekt/x?view=pdf and /strikk/prosjekt/x are the same page.
 const pageKey = url => new URL(url).origin + new URL(url).pathname
 
-async function networkFirstPage(request) {
+const PAGE_WAIT_MS = 3000
+
+const isHtml = res => res.ok && (res.headers.get('content-type') || '').includes('text/html')
+
+async function networkFirstPage(event, network) {
   const cache = await caches.open(PAGES)
-  try {
-    const res = await fetch(request)
-    if (res.ok && (res.headers.get('content-type') || '').includes('text/html')) {
-      await cache.put(pageKey(request.url), res.clone())
+  const stored = await cache.match(pageKey(event.request.url))
+  if (!stored) return network.catch(() => offlinePage())
+  let timer
+  const late = new Promise(resolve => { timer = setTimeout(() => resolve(null), PAGE_WAIT_MS) })
+  const first = await Promise.race([network.catch(() => null), late])
+  clearTimeout(timer)
+  return first || stored
+}
+
+// The page from the network, stored as it arrives. The clone must be made before the
+// response is handed on, or its body may already be read.
+function fetchPage(event) {
+  const key = pageKey(event.request.url)
+  const network = fetch(event.request).then(res => {
+    if (isHtml(res)) {
+      const copy = res.clone()
+      event.waitUntil(caches.open(PAGES).then(c => c.put(key, copy)).catch(() => undefined))
     }
     return res
-  } catch {
-    const stored = await cache.match(pageKey(request.url))
-    if (stored) return stored
-    return offlinePage()
-  }
+  })
+  // waitUntil is called while the event is still being handled, so a response that comes
+  // after the stored copy was shown can still be stored.
+  event.waitUntil(network.then(() => undefined, () => undefined))
+  return network
 }
 
 function offlinePage() {
@@ -122,7 +140,7 @@ self.addEventListener('fetch', event => {
   // and Next then loads the page in full, which is answered from the stored pages below.
   if (request.headers.get('RSC') === '1' || url.searchParams.has('_rsc')) return
 
-  if (request.mode === 'navigate') { event.respondWith(networkFirstPage(request)); return }
+  if (request.mode === 'navigate') { event.respondWith(networkFirstPage(event, fetchPage(event))); return }
   if (url.pathname.startsWith('/_next/static/')) { event.respondWith(cacheFirstStatic(request)); return }
   if (/\.(png|svg|ico|json|webmanifest|woff2?)$/.test(url.pathname)) { event.respondWith(networkFirstFile(request)); return }
 })

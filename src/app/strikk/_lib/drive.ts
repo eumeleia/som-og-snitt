@@ -21,27 +21,68 @@ export interface StrikkDriveFile {
   sha256: string | null
 }
 
-export async function getAccessToken(): Promise<string> {
+export interface DriveToken { accessToken: string; expiresAt: number | null }
+
+const EARLY_MS = 5 * 60 * 1000
+
+// A token is reused until five minutes before it runs out. One without an expiry is not reused.
+export function tokenUsable(t: DriveToken | null, now: number): t is DriveToken {
+  return !!t && t.expiresAt !== null && now < t.expiresAt - EARLY_MS
+}
+
+let cached: DriveToken | null = null
+let inFlight: Promise<DriveToken> | null = null
+
+async function fetchToken(): Promise<DriveToken> {
   const res = await fetch('/api/strikk/token', { cache: 'no-store' })
-  const body = await res.json().catch(() => ({})) as { accessToken?: string; error?: string; code?: string }
+  const body = await res.json().catch(() => ({})) as { accessToken?: string; expiresAt?: number | null; error?: string; code?: string }
   if (body.code === 'DRIVE_AUTH_EXPIRED') throw new DriveAuthExpiredError()
   if (!res.ok || !body.accessToken) throw new Error(body.error ?? `Token feilet (${res.status})`)
-  return body.accessToken
+  return { accessToken: body.accessToken, expiresAt: typeof body.expiresAt === 'number' ? body.expiresAt : null }
+}
+
+// fresh skips the token held in memory: after a 401 from Drive, and for the connection check.
+export async function getAccessToken({ fresh = false }: { fresh?: boolean } = {}): Promise<string> {
+  if (!fresh && tokenUsable(cached, Date.now())) return cached.accessToken
+  if (!fresh && inFlight) return (await inFlight).accessToken
+  const p = fetchToken()
+  inFlight = p
+  try {
+    cached = await p
+    return cached.accessToken
+  } catch (err) {
+    cached = null
+    throw err
+  } finally {
+    if (inFlight === p) inFlight = null
+  }
+}
+
+// A Drive call with the held token, and once more with a fresh one on 401.
+async function driveFetch(url: string): Promise<Response> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const token = await getAccessToken({ fresh: attempt > 0 })
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' })
+    if (res.status === 401 && attempt === 0) continue
+    return res
+  }
+  throw new Error('Henting fra Disk feilet (401)')
 }
 
 export async function downloadPdf(fileId: string, fileName: string): Promise<Uint8Array> {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const token = await getAccessToken()
-    const res = await fetch(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
-      { headers: { Authorization: `Bearer ${token}` }, cache: 'no-store' },
-    )
-    if (res.status === 401 && attempt === 0) continue
-    if (res.status === 404) throw new DriveFileMissingError(fileName)
-    if (!res.ok) throw new Error(`Henting fra Disk feilet (${res.status})`)
-    return new Uint8Array(await res.arrayBuffer())
-  }
-  throw new Error('Henting fra Disk feilet (401)')
+  const res = await driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`)
+  if (res.status === 404) throw new DriveFileMissingError(fileName)
+  if (!res.ok) throw new Error(`Henting fra Disk feilet (${res.status})`)
+  return new Uint8Array(await res.arrayBuffer())
+}
+
+// The file's sha256Checksum on Drive (lowercase hex), or null when Drive has none.
+export async function driveSha256(fileId: string, fileName: string): Promise<string | null> {
+  const res = await driveFetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?fields=sha256Checksum`)
+  if (res.status === 404) throw new DriveFileMissingError(fileName)
+  if (!res.ok) throw new Error(`Henting fra Disk feilet (${res.status})`)
+  const body = await res.json().catch(() => ({})) as { sha256Checksum?: string }
+  return body.sha256Checksum ?? null
 }
 
 export async function listDriveFiles(): Promise<StrikkDriveFile[]> {

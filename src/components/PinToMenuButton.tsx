@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabase'
-import { PIN_EVENT, savePin, type PinKind } from '@/lib/menu-pin'
+import { PIN_EVENT, savePin, storedPins, type PinKind } from '@/lib/menu-pin'
 
 // «Fest til meny» / «Løsne fra meny» for one project. Pinning replaces the earlier pin
 // of the same kind.
@@ -15,7 +15,12 @@ export function usePinState(kind: PinKind, projectId: string) {
     let alive = true
     const read = () => {
       void supabase.from('menu_pin').select('project_id').eq('kind', kind).maybeSingle()
-        .then(({ data }) => { if (alive) setPinned(data?.project_id === projectId) })
+        .then(({ data, error }) => {
+          if (!alive) return
+          // Without a network: the pins last read from the database.
+          if (error) setPinned(storedPins().some(p => p.kind === kind && p.projectId === projectId))
+          else setPinned(data?.project_id === projectId)
+        })
     }
     read()
     window.addEventListener(PIN_EVENT, read)
