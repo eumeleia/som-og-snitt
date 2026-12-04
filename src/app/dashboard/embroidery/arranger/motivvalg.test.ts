@@ -3,7 +3,8 @@ import {
   byggVirtuelleMotiver, velgStandardStorrelse, beregnRutenettPosisjoner, beregnRutenettCelle,
   RAMME_GRENSE_MM, type BboxMm,
 } from './motivvalg'
-import { utledTommeFraSizeLabel } from './tomme'
+import { trekkUtFonttegn, trekktUtKarakter, utledTommeFraMappe, utledTommeFraSizeLabel } from './tomme'
+import { buildFontData, layoutTekst } from './fontUtils'
 import type { Embroidery, EmbroideryBundle, EmbroiderySize, VirtuelMotiv, VirtuelStorrelse } from './types'
 
 function size(overrides: Partial<EmbroiderySize> & { id: string; pesFilename: string }): EmbroiderySize {
@@ -209,5 +210,68 @@ describe('rutenett-invarianten (beregnRutenettCelle + beregnRutenettPosisjoner)'
   it('2 × 76 mm: umulig er true', () => {
     const { umulig } = beregnRutenettCelle(2, 76)
     expect(umulig).toBe(true)
+  })
+})
+
+// Fontpakken fra 4. desember 2026 (ArtSatin Flowers BIG, AE satinstitch font): én rad per
+// tegn per størrelse, filene heter bare «A.pes» / «a_low.pes», tommen står i mappen
+// («3a8inches», «0a4in»). Tekstverktøyet fant derfor ingen størrelser og ingen små bokstaver.
+describe('fontpakke med tommen i mappenavnet', () => {
+  it('leser tommen fra mappen, med a eller _ som desimaltegn', () => {
+    expect(utledTommeFraMappe('ArtSatin_Flowers_BIG/3a8inches/PES/Y.pes')).toBe('3.8')
+    expect(utledTommeFraMappe('AE_satinstitch_font/0a4in/PES/G.pes')).toBe('0.4')
+    expect(utledTommeFraMappe('Seraphine/1_5inches/PES/A.pes')).toBe('1.5')
+    expect(utledTommeFraMappe('Pakke/2inch/A.pes')).toBe('2')
+    expect(utledTommeFraMappe('Pakke/PES/A.pes')).toBeNull()
+    expect(utledTommeFraMappe('3a8inches.pes')).toBeNull()
+  })
+
+  it('gjenkjenner små bokstaver og tegnsetting skrevet ut, også pakkens stavemåter', () => {
+    const tegn = (id: string) => trekkUtFonttegn(id)?.tegn ?? null
+    expect(trekkUtFonttegn('t_low')).toEqual({ tegn: 't', type: 'liten' })
+    expect(['AMP', 'amp', 'Coma', 'comma', 'Dash', 'Dot', 'peiod', 'Quest', 'Slash', 'Apostrophe', 'Plus', 'Hashtag', 'Quatations'].map(tegn))
+      .toEqual(['&', '&', ',', ',', '-', '.', '.', '?', '/', "'", '+', '#', '"'])
+    expect(tegn('&')).toBe('&')
+    for (const ukjent of ['SYGN', 'SYG', 'Accent', 'Dash2', 'test', 'A b']) expect(tegn(ukjent)).toBeNull()
+  })
+
+  it('lar mappen avgjøre stor bokstav: «o (stor)» er O, ikke o', () => {
+    expect(trekktUtKarakter('o (stor)')).toEqual({ tegn: 'O', type: 'stor' })
+    expect(trekktUtKarakter('A (liten)')).toEqual({ tegn: 'a', type: 'liten' })
+  })
+
+  const pes = (id: string, sti: string, hoyde: number): EmbroiderySize =>
+    size({ id, sizeLabel: sti.split('/').pop()!.replace('.pes', ''), pesFilename: sti.split('/').pop()!, pesPath: sti, widthMm: hoyde * 0.8, heightMm: hoyde })
+  const fontBundle = (id: string, kategorier: string[]): EmbroideryBundle =>
+    ({ ...bundle(id, 'ArtSatin Flowers BIG'), data: { ...bundle(id, '').data, navn: 'ArtSatin Flowers BIG', kategorier } })
+  const rader = (bid: string) => [
+    rad('A35', 'A', [pes('sA35', 'Art/3a5inches/PES/A.pes', 76)], bid),
+    rad('A38', 'A', [pes('sA38', 'Art/3a8inches/PES/A.pes', 83)], bid),
+    rad('a35', 'a low', [pes('sa35', 'Art/3a5inches/PES/a_low.pes', 40)], bid),
+    rad('o35', 'o low', [pes('so35', 'Art/3a5inches/PES/o_low.pes', 40)], bid),
+    rad('P35', 'Plus', [pes('sP35', 'Art/3a5inches/PES/Plus.pes', 30)], bid),
+  ]
+
+  it('gir ett kort per tegn med alle størrelsene, og tekstverktøyet skriver med det', () => {
+    const bd = fontBundle('b-art', ['font'])
+    const biblioteket = rader(bd.id)
+    const vms = byggVirtuelleMotiver(biblioteket, new Map([[bd.id, bd]]))
+    expect(vms.map(v => v.karakter?.tegn).sort()).toEqual(['+', 'A', 'a', 'o'])
+    const A = vms.find(v => v.karakter?.tegn === 'A')!
+    expect(A.sizes.map(s => s.tommeLabel)).toEqual(['3.5', '3.8'])
+
+    const fd = buildFontData(vms, '3.5', biblioteket)
+    expect(Object.keys(fd.tegn).sort()).toEqual(['+', 'A', 'a', 'o'])
+    const lay = layoutTekst('Aoa', fd, { tracking: 0, mellomromFaktor: 0.6 })
+    expect(lay.mangler).toEqual([])
+    expect(lay.bokstaver.map(b => b.info.embroideryId)).toEqual(['A35', 'o35', 'a35'])
+  })
+
+  it('rører ikke en bundle som ikke er merket som font', () => {
+    const bd = fontBundle('b-blomst', ['Blomster'])
+    const vms = byggVirtuelleMotiver(rader(bd.id), new Map([[bd.id, bd]]))
+    expect(vms).toHaveLength(5)
+    expect(vms.find(v => v.identitet === 'P35')!.karakter).toBeUndefined()
+    expect(vms.find(v => v.identitet === 'a35')!.karakter).toBeUndefined()
   })
 })

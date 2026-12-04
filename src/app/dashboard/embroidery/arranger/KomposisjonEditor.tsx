@@ -2121,6 +2121,8 @@ function TextVerktoy({ bundleId, bundleNavn, fontMetrikk, vms, biblioteket, onLe
             value={tekst}
             onChange={e => setTekst(e.target.value)}
             placeholder="Skriv tekst…"
+            name="broderitekst"
+            autoComplete="off"
             autoFocus
             className="w-full px-3 py-2 border border-stone-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-stone-300"
           />

@@ -78,6 +78,35 @@ export function utledTommeFraSizeLabel(sizeLabel: string): string[] {
   return []
 }
 
+// Tomme fra en mappe i stien til en PES-fil, for pakker der filene bare heter «A.pes»:
+// «3a8inches» og «0a4in» (fontpakken lastet opp 4. desember 2026, a = desimaltegn) og
+// «1_5inches» (StitchConcept). Brukes bare når filnavnet og størrelsesetiketten ikke har noen.
+const TOMMEMAPPE = /^(\d+)(?:[_a](\d))?in(?:ch(?:es)?)?$/i
+export function utledTommeFraMappe(sti: string): string | null {
+  const mapper = sti.replace(/\\/g, '/').split('/').slice(0, -1)
+  for (const mappe of mapper.reverse()) {
+    const m = TOMMEMAPPE.exec(mappe)
+    if (m) return m[2] ? `${m[1]}.${m[2]}` : m[1]
+  }
+  return null
+}
+
+// Tegn i fontpakker der hvert tegn er én fil med tegnets navn: «a_low» for små bokstaver,
+// og tegnsetting skrevet ut (også med pakkens egne stavefeil: «Coma», «peiod», «Quatations»).
+// Bare for bundler merket som font: utenfor en font kan «Plus» eller «Star» være et motiv.
+const FONTTEGN_NAVN: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(TEGNSETTING_NAVN).map(([k, v]) => [k.toLowerCase(), v])),
+  amp: '&', coma: ',', dot: '.', peiod: '.', quest: '?', quatations: '"',
+}
+export function trekkUtFonttegn(identitet: string): Karakter | null {
+  const liten = /^([a-zæøå])_low$/i.exec(identitet)
+  if (liten) return { tegn: liten[1].toLowerCase(), type: 'liten' }
+  const tegn = FONTTEGN_NAVN[identitet.toLowerCase()]
+  if (tegn) return { tegn, type: 'symbol' }
+  // A motif named after the character itself, e.g. «&» in Floral Font (2).
+  return /^[^\s\p{L}\p{N}]$/u.test(identitet) ? { tegn: identitet, type: 'symbol' } : null
+}
+
 // Tomme for en BX-fil ut fra stien. StitchConcept-pakker legger én BX per størrelse i en
 // mappe som «1_5inches/BX/Seraphine_Satin_ 1_5''.bx» — mappenavnet prøves først, så
 // filnavnets «1_5''»/«2''», så PES-mønstrene i utledTomme. Resultatet MÅ kryssjekkes mot
@@ -131,11 +160,13 @@ export function trekktUtKarakter(identitet: string): Karakter | null {
     if (tegn) return { tegn, type: 'symbol' }
   }
 
+  // The folder decides the case, not the file name: BX Floral's «o.PES» and «w.PES» under
+  // CAPITAL are named «o (stor)» and «w (stor)» (see parsePesPath), and are capital O and W.
   const storM = /^(.) \(stor\)$/.exec(identitet)
-  if (storM) return { tegn: storM[1], type: 'stor' }
+  if (storM) return { tegn: storM[1].toUpperCase(), type: 'stor' }
 
   const litenM = /^(.) \(liten\)$/.exec(identitet)
-  if (litenM) return { tegn: litenM[1], type: 'liten' }
+  if (litenM) return { tegn: litenM[1].toLowerCase(), type: 'liten' }
 
   return null
 }

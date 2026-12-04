@@ -6,6 +6,8 @@ export interface EmbroiderySize {
   sizeLabel: string
   pesUrl: string
   pesFilename: string
+  // Stien i ZIP-en/mappa ved opplasting (bare nyere rader). Tommen står noen ganger bare her.
+  pesPath?: string
   widthMm?: number
   heightMm?: number
 }

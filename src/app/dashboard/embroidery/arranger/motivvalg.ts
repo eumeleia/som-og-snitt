@@ -2,8 +2,8 @@
 // de kan testes uten å dra med seg React, Supabase eller next/navigation. Ren flytting:
 // ingen atferdsendring, bare et annet hjem. KomposisjonEditor.tsx importerer alt herfra.
 import type { Embroidery, EmbroideryBundle, VirtuelMotiv, VirtuelStorrelse } from './types'
-import { getCoverImage, getKatsMedArv } from './types'
-import { utledTomme, utledTommeFraSizeLabel, trekktUtKarakter } from './tomme'
+import { getCoverImage, getKats, getKatsMedArv } from './types'
+import { utledTomme, utledTommeFraMappe, utledTommeFraSizeLabel, trekkUtFonttegn, trekktUtKarakter } from './tomme'
 
 // DEN ene rammegrensen — den fysiske 100×100 mm-rammen selv slik Python-eksporten (og
 // selvsjekken der) forstår den. Eksportert slik at lerretet, tekstverktøyet og
@@ -75,13 +75,15 @@ export function byggVirtuelleMotiver(
     const bid = m.data.bundleId
     const bundle = bid ? bundlerMap.get(bid) : undefined
     const sizes = m.data.sizes ?? []
+    const erFont = bundle !== undefined && getKats(bundle.data).some(k => k.toLowerCase() === 'font')
+    const tegnFra = (identitet: string) => trekktUtKarakter(identitet) ?? (erFont ? trekkUtFonttegn(identitet) : null)
 
     const perStorrelse = sizes.map(s => {
       const t = utledTomme(s.pesFilename)
       const identitet = t?.identitet
         ?? s.pesFilename.replace(/\.pes$/i, '').split(/[\\/]/).pop()
         ?? s.pesFilename
-      return { s, tomme: t?.tomme ?? null, identitet, karakter: trekktUtKarakter(identitet) }
+      return { s, tomme: t?.tomme ?? null, identitet, karakter: tegnFra(identitet) }
     })
     const ulikeIkkeNullTegn = new Set(
       perStorrelse.map(p => p.karakter?.tegn).filter((t): t is string => t != null),
@@ -111,16 +113,19 @@ export function byggVirtuelleMotiver(
     // navnet ikke til et tegn, men ALLE størrelsene i raden likevel enes om ETT og samme
     // tegn (blandet filnavnsstil i samme rad, se page.tsx:264), brukes det tegnet — raden
     // splittes uansett ikke, den er fortsatt ett kort.
-    const karakterFraNavn = trekktUtKarakter(m.data.navn)
+    const karakterFraNavn = tegnFra(m.data.navn)
     const enkeltTegnFraFilnavn = ulikeIkkeNullTegn.size === 1
       ? perStorrelse.find(p => p.karakter)!.karakter
       : null
     const karakter = karakterFraNavn ?? enkeltTegnFraFilnavn
     const { kats, arvet } = bundle ? getKatsMedArv(m.data, bundle.data) : getKatsMedArv(m.data)
+    // In a font where every character is its own row per size (the pack from 4 December
+    // 2026), the same character becomes one card with all its sizes, as for Seraphine.
+    const identitet = erFont && karakter ? `tegn:${karakter.tegn}` : m.id
     enkeltrader.push({
-      key: m.id,
+      key: erFont && karakter ? `${bid}:${identitet}` : m.id,
       bundleId: bid && bundle ? bid : null,
-      identitet: m.id,
+      identitet,
       navn: karakter ? karakter.tegn : (m.data.navn || 'Uten navn'),
       coverImage: getCoverImage(m.data),
       kats, katArvet: arvet,
@@ -135,7 +140,9 @@ export function byggVirtuelleMotiver(
       // dem) — dette er bevisst IKKE samme felt som brukes til fontrad-gjenkjenning
       // (p.tomme der er fortsatt ren utledTomme, urørt).
       sizes: perStorrelse.flatMap((p): VirtuelStorrelse[] => {
-        const tommer = p.tomme !== null ? [p.tomme] : utledTommeFraSizeLabel(p.s.sizeLabel)
+        const fraEtikett = p.tomme !== null ? [p.tomme] : utledTommeFraSizeLabel(p.s.sizeLabel)
+        const fraMappe = fraEtikett.length === 0 && p.s.pesPath ? utledTommeFraMappe(p.s.pesPath) : null
+        const tommer = fraMappe ? [fraMappe] : fraEtikett
         if (tommer.length === 0) {
           return [{ embroideryId: m.id, sizeId: p.s.id, tommeLabel: null, sizeLabel: p.s.sizeLabel }]
         }
