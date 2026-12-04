@@ -31,6 +31,7 @@ import { PinToMenuButton, usePinState } from '@/components/PinToMenuButton'
 import { signedIn } from '@/lib/signed-in'
 import { idbStore, hasIndexedDb, updateStoredPdf, type ProjectBundle } from '../_lib/offline'
 import { readLocalPosition, withLocalPosition, writeLocalPosition } from '../_lib/local-position'
+import { writeLastPdf } from '../_lib/last-pdf'
 import { fetchProjectBundle, OFFLINE_EVENT, ProjectMissingError } from '../_lib/project-bundle'
 import { formatPair, type PairMember } from '../_lib/yarn-recipes'
 import { announceTrash } from '@/lib/soppelkurv-client'
@@ -261,7 +262,15 @@ export default function ProjectView({ id }: { id: string }) {
   // a later visit without a network shows it: a second after a change, and at once when
   // the app is hidden. Only for a project that is stored.
   useEffect(() => {
-    if (!project || project.status !== 'in_progress' || !hasIndexedDb()) return
+    if (!project || !hasIndexedDb()) return
+    // No longer in progress: off the device at once, so the next start of the phone app
+    // does not open it. The sync would only remove it on the next page with a network.
+    if (project.status !== 'in_progress') {
+      idbStore.getBundle(id).then(b => {
+        if (b) return idbStore.deleteBundle(id).then(() => window.dispatchEvent(new Event(OFFLINE_EVENT)))
+      }).catch(err => console.error('[offline] delete', err))
+      return
+    }
     const write = () => {
       idbStore.getBundle(id).then(b => {
         if (b) return idbStore.putBundle({ ...b, project, savedAt: new Date().toISOString() })
@@ -746,6 +755,8 @@ function PdfView({ projectId, project, recipe, sizeLabels, dbRevision, onSaved, 
   const [undoStack, setUndoStack] = useState<UndoStep[]>(() => readStack(projectId))
   const pin = usePinState('strikk', projectId)
   const [start] = useState(() => startPosition(project))
+  // For the phone app's start on /: the project last read here opens straight in this view.
+  useEffect(() => { writeLastPdf(projectId) }, [projectId])
   const [placed, setPlaced] = useState(false)
   const onPlaced = useCallback(() => setPlaced(true), [])
   const [currentPage, setCurrentPage] = useState<number | null>(project.current_page)
