@@ -4,7 +4,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { COVER_BUCKET } from '@/app/strikk/_lib/projects'
 import { THUMBNAIL_BUCKET } from '@/app/strikk/_lib/recipes'
 import { WISH_BUCKET } from '@/app/strikk/_lib/folders'
-import { beregnGrense, markedTitle, type MarkedKind, type StrikkKind, type TrashKind, isStrikkKind } from './soppelkurv'
+import { beregnGrense, markedTitle, type MarkedKind, type StrikkKind, type TrashEntry, type TrashKind, isStrikkKind } from './soppelkurv'
+import { hentAllePaginert } from './supabasePaginering'
 
 type Row = Record<string, unknown>
 interface FileRef { bucket: string; path: string }
@@ -154,52 +155,137 @@ export async function restoreGroup({ admin: db, app }: TrashDb, gruppe: string):
     restored++
   }
   for (const kind of ['embroidery_bundles', 'embroidery', 'recipes', 'projects', 'inventory', 'techniques'] as MarkedKind[]) {
-    const { data, error: uErr } = await app.from(kind).update({ slettet_tid: null, slettet_gruppe: null }).eq('slettet_gruppe', gruppe).select('id')
+    // Counted by Postgres: a returned list stops at 1000 rows.
+    const { count, error: uErr } = await app.from(kind).update({ slettet_tid: null, slettet_gruppe: null }, { count: 'exact' }).eq('slettet_gruppe', gruppe)
     if (uErr) throw new Error(`${kind}: ${uErr.message}`)
-    restored += data?.length ?? 0
+    restored += count ?? 0
   }
   return { restored, skipped }
+}
+
+// Moves everything one embroidery upload made (data.importId, see UploadModal) to the trash
+// as one group: «Angre importen». Sets, their motifs and loose motifs alike.
+export async function moveImportToTrash({ app }: TrashDb, importId: string): Promise<{ gruppe: string; title: string; rows: number }> {
+  const gruppe = crypto.randomUUID()
+  const mark = { slettet_tid: new Date().toISOString(), slettet_gruppe: gruppe }
+  let rows = 0
+  for (const kind of ['embroidery_bundles', 'embroidery'] as const) {
+    const { count, error } = await app.from(kind).update(mark, { count: 'exact' }).eq('data->>importId', importId).is('slettet_tid', null)
+    if (error) throw new Error(`Klarte ikke angre importen (${kind}): ${error.message}`)
+    rows += count ?? 0
+  }
+  if (!rows) throw new TrashError('Fant ingenting fra denne importen', 404)
+  const [sets, motifs] = await Promise.all([
+    markedEmbroidery(app, 'embroidery_bundles', gruppe),
+    markedEmbroidery(app, 'embroidery', gruppe),
+  ])
+  const [entry] = embroideryEntries(sets, motifs)
+  return { gruppe, title: entry?.title ?? '(uten navn)', rows }
+}
+
+// Object name in embroidery-files from a public URL. getPublicUrl encodes the URL with
+// encodeURI, while Storage keeps the name raw: removing by the encoded name hits nothing and
+// still answers «ok», so names with spaces or æøå were never removed.
+const EMBROIDERY_PUBLIC = '/object/public/embroidery-files/'
+export function embroideryObjectName(url: unknown): string | null {
+  if (typeof url !== 'string' || !url) return null
+  const i = url.indexOf(EMBROIDERY_PUBLIC)
+  const raw = i === -1 ? url.split('/').pop() : url.slice(i + EMBROIDERY_PUBLIC.length)
+  if (!raw) return null
+  try { return decodeURIComponent(raw) } catch { return raw }
 }
 
 // The files of an embroidery motif in embroidery-files, the same as the old delete removed.
 function embroideryFiles(data: Record<string, unknown>): FileRef[] {
   const names: string[] = []
-  const last = (u: unknown) => (typeof u === 'string' ? u.split('/').pop() : undefined)
-  for (const s of (data.sizes as { pesUrl?: string }[] | undefined) ?? []) { const f = last(s.pesUrl); if (f) names.push(f) }
-  for (const k of ['coverImage', 'customImage']) { const f = last(data[k]); if (f) names.push(f) }
+  for (const s of (data.sizes as { pesUrl?: string }[] | undefined) ?? []) { const f = embroideryObjectName(s.pesUrl); if (f) names.push(f) }
+  for (const k of ['coverImage', 'customImage']) { const f = embroideryObjectName(data[k]); if (f) names.push(f) }
   return names.map(path => ({ bucket: 'embroidery-files', path }))
 }
+
+// Storage takes at most this many paths per remove().
+export const REMOVE_BATCH = 1000
 
 // Empties a group for good: rows and files. Sewing files in project-images are left to the
 // orphan clean-up (/api/opprydding), as the old delete did.
 export async function purgeGroup({ admin: db, app }: TrashDb, gruppe: string): Promise<{ rows: number; files: FileRef[] }> {
-  const files: FileRef[] = []
+  const byBucket = new Map<string, Set<string>>()
+  const add = (f: FileRef) => byBucket.set(f.bucket, (byBucket.get(f.bucket) ?? new Set()).add(f.path))
   let count = 0
   const { data: entries, error } = await db.from('soppelkurv').select('id, filer').eq('gruppe', gruppe)
   if (error) throw new Error(error.message)
-  for (const e of entries ?? []) files.push(...((e.filer as FileRef[]) ?? []))
-  const { data: motifs, error: mErr } = await app.from('embroidery').select('id, data').eq('slettet_gruppe', gruppe)
-  if (mErr) throw new Error(`embroidery: ${mErr.message}`)
-  for (const m of motifs ?? []) files.push(...embroideryFiles((m as { data: Record<string, unknown> }).data ?? {}))
+  for (const e of entries ?? []) for (const f of (e.filer as FileRef[]) ?? []) add(f)
+  for (const m of await markedEmbroidery(app, 'embroidery', gruppe)) for (const f of embroideryFiles(m.data ?? {})) add(f)
   for (const kind of ['embroidery', 'embroidery_bundles', 'recipes', 'projects', 'inventory', 'techniques'] as MarkedKind[]) {
-    const { data, error: dErr } = await app.from(kind).delete().eq('slettet_gruppe', gruppe).not('slettet_tid', 'is', null).select('id')
+    const { count: n, error: dErr } = await app.from(kind).delete({ count: 'exact' }).eq('slettet_gruppe', gruppe).not('slettet_tid', 'is', null)
     if (dErr) throw new Error(`${kind}: ${dErr.message}`)
-    count += data?.length ?? 0
+    count += n ?? 0
   }
   if (entries?.length) {
-    const { error: sErr } = await db.from('soppelkurv').delete().eq('gruppe', gruppe)
+    const { count: n, error: sErr } = await db.from('soppelkurv').delete({ count: 'exact' }).eq('gruppe', gruppe)
     if (sErr) throw new Error(sErr.message)
-    count += entries.length
+    count += n ?? 0
   }
-  const byBucket = new Map<string, string[]>()
-  for (const f of files) byBucket.set(f.bucket, [...(byBucket.get(f.bucket) ?? []), f.path])
-  for (const [bucket, paths] of byBucket) {
-    // embroidery-files was always emptied from the browser, with the anon key.
-    const { error: fErr } = await (bucket === 'embroidery-files' ? app : db).storage.from(bucket).remove(paths)
-    if (fErr) console.error('[soppelkurv] filer', bucket, fErr.message)
+  const files: FileRef[] = []
+  let removed = 0
+  for (const [bucket, set] of byBucket) {
+    const paths = [...set]
+    for (const path of paths) files.push({ bucket, path })
+    for (let i = 0; i < paths.length; i += REMOVE_BATCH) {
+      // embroidery-files was always emptied from the browser, with the anon key.
+      const { data, error: fErr } = await (bucket === 'embroidery-files' ? app : db).storage.from(bucket).remove(paths.slice(i, i + REMOVE_BATCH))
+      if (fErr) console.error('[soppelkurv] filer', bucket, fErr.message)
+      removed += data?.length ?? 0
+    }
   }
-  console.log('[soppelkurv] tømt', gruppe, { rader: count, filer: files.length })
+  // remove() answers «ok» also for names it did not find, so what it removed is the measure.
+  console.log('[soppelkurv] tømt', gruppe, { rader: count, filer: files.length, fjernet: removed })
+  if (removed < files.length) console.warn(`[soppelkurv] ${gruppe}: remove() fjernet ${removed} av ${files.length} filer`)
   return { rows: count, files }
+}
+
+interface MarkedRow { id: string; data: Record<string, unknown> | null; slettet_tid: string; slettet_gruppe: string; created_at?: string }
+
+// Embroidery rows in the trash, paged: a font upload alone can be over 1000 motifs, and
+// PostgREST answers at most 1000 rows per request. Oldest first, so «første» is the first made.
+async function markedEmbroidery(app: SupabaseClient, kind: 'embroidery' | 'embroidery_bundles', gruppe?: string, before?: string): Promise<MarkedRow[]> {
+  const { data, error } = await hentAllePaginert<MarkedRow>((fra, til) => {
+    let q = app.from(kind).select('id, data, slettet_tid, slettet_gruppe, created_at').not('slettet_tid', 'is', null)
+    if (gruppe) q = q.eq('slettet_gruppe', gruppe)
+    if (before) q = q.lt('slettet_tid', before)
+    return q.order('created_at', { ascending: true }).order('id', { ascending: true }).range(fra, til)
+  }, ['created_at', 'id'])
+  if (error) throw new Error(`${kind}: ${error.message}`)
+  return data
+}
+
+// «Hare», «Hare og 1 annet motiv», «Hare og 4 andre motiver».
+export function groupTitle(names: string[], noun: 'motiv' | 'sett'): string {
+  if (names.length <= 1) return names[0] ?? '(uten navn)'
+  const n = names.length - 1
+  const rest = n === 1 ? `annet ${noun}` : `andre ${noun === 'motiv' ? 'motiver' : 'sett'}`
+  return `${names[0]} og ${n} ${rest}`
+}
+
+// One trash entry per group. A group with sets shows as the set(s) with their motifs; a
+// group of loose motifs (an undone import) as one entry, not one per motif.
+export function embroideryEntries(sets: MarkedRow[], motifs: MarkedRow[]): TrashEntry[] {
+  const byGroup = (list: MarkedRow[]) => {
+    const m = new Map<string, MarkedRow[]>()
+    for (const r of list) m.set(String(r.slettet_gruppe), [...(m.get(String(r.slettet_gruppe)) ?? []), r])
+    return m
+  }
+  const setGroups = byGroup(sets)
+  const motifGroups = byGroup(motifs)
+  const out: TrashEntry[] = []
+  for (const [gruppe, list] of setGroups) {
+    out.push({ gruppe, kind: 'embroidery_bundles', title: groupTitle(list.map(s => markedTitle('embroidery_bundles', s.data)), 'sett'), extra: motifGroups.get(gruppe)?.length ?? 0, slettet_tid: list[0].slettet_tid })
+  }
+  for (const [gruppe, list] of motifGroups) {
+    if (setGroups.has(gruppe)) continue
+    out.push({ gruppe, kind: 'embroidery', title: groupTitle(list.map(m => markedTitle('embroidery', m.data)), 'motiv'), extra: 0, slettet_tid: list[0].slettet_tid })
+  }
+  return out
 }
 
 // Every group older than 30 days. Only what is in the trash is ever chosen.
@@ -209,33 +295,24 @@ export async function expiredGroups({ admin: db, app }: TrashDb, now: Date): Pro
   const { data, error } = await db.from('soppelkurv').select('gruppe').lt('slettet_tid', limit)
   if (error) throw new Error(error.message)
   for (const r of data ?? []) groups.add(String(r.gruppe))
-  for (const kind of ['recipes', 'projects', 'inventory', 'techniques', 'embroidery', 'embroidery_bundles'] as MarkedKind[]) {
+  for (const kind of ['recipes', 'projects', 'inventory', 'techniques'] as MarkedKind[]) {
     const { data: m, error: mErr } = await app.from(kind).select('slettet_gruppe').lt('slettet_tid', limit).not('slettet_gruppe', 'is', null)
     if (mErr) throw new Error(`${kind}: ${mErr.message}`)
     for (const r of m ?? []) groups.add(String(r.slettet_gruppe))
   }
+  for (const kind of ['embroidery', 'embroidery_bundles'] as const) {
+    for (const r of await markedEmbroidery(app, kind, undefined, limit)) if (r.slettet_gruppe) groups.add(String(r.slettet_gruppe))
+  }
   return [...groups]
 }
 
-export async function listTrash({ admin: db, app }: TrashDb) {
-  const out: { gruppe: string; kind: TrashKind; title: string; extra: number; slettet_tid: string }[] = []
+export async function listTrash({ admin: db, app }: TrashDb): Promise<TrashEntry[]> {
+  const out: TrashEntry[] = []
   const { data, error } = await db.from('soppelkurv').select('gruppe, kind, title, slettet_tid')
   if (error) throw new Error(error.message)
   for (const r of data ?? []) out.push({ gruppe: r.gruppe, kind: r.kind, title: r.title, extra: 0, slettet_tid: r.slettet_tid })
-  const motifsBySet = new Map<string, number>()
-  const { data: motifs, error: eErr } = await app.from('embroidery').select('id, data, slettet_tid, slettet_gruppe').not('slettet_tid', 'is', null)
-  if (eErr) throw new Error(`embroidery: ${eErr.message}`)
-  const { data: sets, error: bErr } = await app.from('embroidery_bundles').select('id, data, slettet_tid, slettet_gruppe').not('slettet_tid', 'is', null)
-  if (bErr) throw new Error(`embroidery_bundles: ${bErr.message}`)
-  const setGroups = new Set((sets ?? []).map(s => String(s.slettet_gruppe)))
-  for (const m of motifs ?? []) {
-    const g = String(m.slettet_gruppe)
-    if (setGroups.has(g)) motifsBySet.set(g, (motifsBySet.get(g) ?? 0) + 1)
-    else out.push({ gruppe: g, kind: 'embroidery', title: markedTitle('embroidery', m.data), extra: 0, slettet_tid: m.slettet_tid })
-  }
-  for (const s of sets ?? []) {
-    out.push({ gruppe: String(s.slettet_gruppe), kind: 'embroidery_bundles', title: markedTitle('embroidery_bundles', s.data), extra: motifsBySet.get(String(s.slettet_gruppe)) ?? 0, slettet_tid: s.slettet_tid })
-  }
+  const [sets, motifs] = await Promise.all([markedEmbroidery(app, 'embroidery_bundles'), markedEmbroidery(app, 'embroidery')])
+  out.push(...embroideryEntries(sets, motifs))
   for (const kind of ['recipes', 'projects', 'inventory', 'techniques'] as MarkedKind[]) {
     const { data: m, error: mErr } = await app.from(kind).select('id, data, slettet_tid, slettet_gruppe').not('slettet_tid', 'is', null)
     if (mErr) throw new Error(`${kind}: ${mErr.message}`)

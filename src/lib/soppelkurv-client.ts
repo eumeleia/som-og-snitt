@@ -25,6 +25,15 @@ export async function moveToTrash(kind: TrashKind, id: string): Promise<Trashed>
   return t
 }
 
+// «Angre importen»: everything one embroidery upload made, to the trash as one group.
+export async function moveImportToTrash(importId: string): Promise<Trashed & { rows: number }> {
+  const t = await call<Trashed & { rows: number }>('/api/soppelkurv/import', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ importId }),
+  })
+  announceTrash({ gruppe: t.gruppe, title: t.title })
+  return t
+}
+
 export const restoreTrash = (gruppe: string) =>
   call<{ restored: number; skipped: string[] }>(`/api/soppelkurv/${gruppe}`, { method: 'POST' })
 

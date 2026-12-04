@@ -4,7 +4,7 @@ export const dynamic = 'force-dynamic'
 
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { supabase } from '@/lib/supabase'
-import { moveToTrash } from '@/lib/soppelkurv-client'
+import { moveImportToTrash, moveToTrash } from '@/lib/soppelkurv-client'
 import { hentAllePaginert } from '@/lib/supabasePaginering'
 import { describeError, type ErrorDetails } from '@/lib/error-details'
 import { ErrorDetailsView } from '@/components/ErrorDetailsView'
@@ -18,6 +18,8 @@ import {
 import { CSS } from '@dnd-kit/utilities'
 import type { FontMetrikk } from './arranger/types'
 import { lesBxFiler, slaaInnBx, tommerForSizes, type BxFil, type BxParseSvar } from './arranger/bxMetrikk'
+import { SIZE_ABBREVS, SIZE_WORDS_ORDERED, parsePesPath } from './pesPath'
+import { beskrivTegn, sjekkOpplasting, type OpplastingSjekk } from './bundleSjekk'
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -48,6 +50,8 @@ interface EmbroideryData {
   rating?: number
   sortOrder?: number
   bundleId?: string
+  // The upload that made the row (crypto.randomUUID()), for «Angre importen».
+  importId?: string
 }
 
 interface Embroidery {
@@ -68,6 +72,7 @@ interface EmbroideryBundleData {
   rating?: number
   sortOrder?: number
   fontMetrikk?: FontMetrikk
+  importId?: string
 }
 
 interface EmbroideryBundle {
@@ -109,28 +114,6 @@ function galleryItemId(gi: GalleryItem): string {
 
 function uid() {
   return Math.random().toString(36).slice(2, 10)
-}
-
-function splitCamelCase(s: string): string {
-  return s
-    .replace(/([a-z])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-    .replace(/([a-zA-Z])(\d)/g, '$1 $2')
-    .replace(/(\d)([a-zA-Z])/g, '$1 $2')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-const SIZE_WORDS_ORDERED = ['smallest', 'small', 'medium', 'large', 'largest']
-const SIZE_ABBREVS = ['xxs', 'xs', 's', 'm', 'l', 'xl', 'xxl']
-
-function isSizeFolder(s: string): boolean {
-  const lower = s.toLowerCase()
-  if (SIZE_WORDS_ORDERED.includes(lower)) return true
-  if (SIZE_ABBREVS.includes(lower)) return true
-  if (/^\d+x\d+$/i.test(s)) return true
-  if (/^str\d+$/i.test(s)) return true  // str1, str2, str3 (størrelse/storlek)
-  return false
 }
 
 function sizeOrder(label: string): number {
@@ -199,39 +182,6 @@ function displayMotifName(navn: string): string {
   return navn
 }
 
-function normaliseSizeLabel(raw: string): string {
-  const lower = raw.toLowerCase()
-  if (SIZE_WORDS_ORDERED.includes(lower)) return lower.charAt(0).toUpperCase() + lower.slice(1)
-  if (SIZE_ABBREVS.includes(lower)) return raw.toUpperCase()
-  const strNum = lower.match(/^str(\d+)$/)
-  if (strNum) return `Str ${strNum[1]}`
-  return raw
-}
-
-function levenshtein(a: string, b: string): number {
-  const m = a.length, n = b.length
-  const dp = Array.from({ length: m + 1 }, (_, i) =>
-    Array.from({ length: n + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0))
-  )
-  for (let i = 1; i <= m; i++)
-    for (let j = 1; j <= n; j++)
-      dp[i][j] = a[i-1] === b[j-1] ? dp[i-1][j-1] : 1 + Math.min(dp[i-1][j], dp[i][j-1], dp[i-1][j-1])
-  return dp[m][n]
-}
-
-function closestSizeWord(s: string): string | null {
-  const lower = s.toLowerCase()
-  if (SIZE_WORDS_ORDERED.includes(lower)) return lower
-  if (lower.length < 4) return null
-  let best: string | null = null, bestDist = 3
-  for (const sw of SIZE_WORDS_ORDERED) {
-    if (Math.abs(sw.length - lower.length) > 2) continue
-    const d = levenshtein(lower, sw)
-    if (d < bestDist) { bestDist = d; best = sw }
-  }
-  return best
-}
-
 // Returns 'capital' | 'small' | 'numbers' | null based on which category folder appears in a path.
 // Used to prevent cross-category image matching (e.g. CAPITAL/A.PNG matching motif 'a (liten)').
 function pathCategory(p: string): string | null {
@@ -241,150 +191,6 @@ function pathCategory(p: string): string | null {
     if (/^(numbers?|tall)$/i.test(seg)) return 'numbers'
   }
   return null
-}
-
-function parsePesPath(relativePath: string): { motifName: string; sizeLabel: string } {
-  const parts = relativePath.replace(/\\/g, '/').split('/')
-  const filename = parts[parts.length - 1]
-  const nameNoExt = filename.replace(/\.pes$/i, '')
-
-  // ── SIZES X / "Size X and Y" intermediate folder (alphabet packs)
-  // Matches: "SIZES 2.5", "Size 1.5 and 2", "SIZES 3.5 and 4", etc.
-  // Trust CAPITAL/SMALL/NUMBERS folder for char-type, not filename case —
-  // e.g. "A.PES" under SMALL becomes "a (liten)", misfiled "w.PES" under CAPITAL → "w (stor)".
-  const SIZES_RE = /^sizes?\s+(\d+(?:\.\d+)?)(?:\s+and\s+(\d+(?:\.\d+)?))?$/i
-  const sizesIdx = parts.findIndex(p => SIZES_RE.test(p))
-  if (sizesIdx >= 0) {
-    const sm = parts[sizesIdx].match(SIZES_RE)!
-    const sizeLabel = sm[2] ? `${sm[1]}-${sm[2]}"` : `${sm[1]}"`
-    let suffix = ''
-    for (const part of parts) {
-      if (/^(capitals?|uppercase)$/i.test(part)) { suffix = ' (stor)'; break }
-      if (/^(small|lowercase)$/i.test(part)) { suffix = ' (liten)'; break }
-      if (/^(numbers?|tall)$/i.test(part)) break
-    }
-    const letter = suffix === ' (liten)' ? nameNoExt.toLowerCase() : nameNoExt
-    return { motifName: `${letter}${suffix}`, sizeLabel }
-  }
-
-  // ── Inch/metric size FOLDER — use the motif folder name directly, ignore filename
-  // Pattern: <pack>/<motif>/<Xin|Xinch|Xcm|Xmm>/<file.PES>
-  // e.g. IN HOA/A/2in/A_2in.PES or IN HOA/B/3in/B3in.PES → motif="A"/"B", size=2"/3"
-  // Takes priority over filename parsing because filenames in such packs are inconsistent.
-  if (parts.length >= 3) {
-    const sf2 = parts[parts.length - 2]
-    const mf2 = parts[parts.length - 3]
-    const inchCmM = sf2.match(/^(\d+(?:\.\d+)?)\s*(in(?:ch(?:es)?)?|cm|mm)$/i)
-    if (inchCmM && mf2 && !/^\d+$/.test(mf2)) {
-      const num = inchCmM[1]
-      const unit = inchCmM[2].toLowerCase()
-      const sizeLabel = unit.startsWith('in') ? `${num}"` : `${num}${unit}`
-      return { motifName: splitCamelCase(mf2).trim(), sizeLabel }
-    }
-  }
-
-  // ── Folder-structure heuristic (e.g. 6 Summer Bouquets/1/medium/Design1 medium.PES)
-  if (parts.length >= 3) {
-    const sizeFolder = parts[parts.length - 2]
-    const motifFolder = parts[parts.length - 3]
-    if (isSizeFolder(sizeFolder)) {
-      const sizeLabel = normaliseSizeLabel(sizeFolder)
-      let motifName: string
-      // motifFolder is a bare number → derive name from filename
-      if (/^\d+$/.test(motifFolder)) {
-        const sizeLower = sizeFolder.toLowerCase()
-        const stripped = nameNoExt.replace(new RegExp('[\\s_]' + sizeLower + '$', 'i'), '').trim()
-        motifName = stripped ? splitCamelCase(stripped) : `Design ${motifFolder}`
-      } else {
-        // Derive motif name from filename (strip pack-name prefix and size suffix) so that
-        // Pack/4x4/A.pes and Pack/4x4/a.pes become separate motifs "A" and "a" instead
-        // of both collapsing to the pack name.
-        const sfEsc = sizeFolder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-        const packRegex = motifFolder.split(/\s+/).filter(Boolean)
-          .map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-          .join('[\\s_-]*')
-        const fileBase = nameNoExt
-          .replace(new RegExp('[\\s_-]+' + sfEsc + '$', 'i'), '')   // strip size from end
-          .replace(new RegExp('^' + packRegex + '[\\s_-]*', 'i'), '') // strip pack from start
-          .replace(/^[\s_-]+|[\s_-]+$/g, '')                          // trim separators
-          .trim()
-        motifName = splitCamelCase(fileBase || motifFolder)
-      }
-      return { motifName: motifName.trim(), sizeLabel }
-    }
-  }
-
-  // ── General subfolder: parent folder = motif, filename remainder = size hint
-  // Fires when the file is in a subfolder that is not a recognised size/alphabet folder.
-  // e.g. SNOWDROP/SNOWDROP_2.31x3.95in.PES → motif="SNOWDROP", size="2.31x3.95""
-  // e.g. Flowers/Aster/Aster_1.54x2.77in.PES → motif="Aster", size="1.54x2.77""
-  // e.g. Pack/Rose/Rose_Medium.PES → motif="Rose", size="Medium"
-  if (parts.length >= 2) {
-    const parentFolder = parts[parts.length - 2]
-    const motifName = splitCamelCase(parentFolder).trim()
-    const escapedParent = parentFolder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const rest = nameNoExt.replace(new RegExp('^' + escapedParent + '[\\s_-]*', 'i'), '').trim()
-    // WxH dimension: 1.54x2.77in, 5x7, 3x5cm
-    const dimM = rest.match(/^(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)(in(?:ch(?:es)?)?|cm|mm)?$/i)
-    if (dimM) {
-      const unit = (dimM[3] || '').toLowerCase()
-      const sz = unit.startsWith('in') || !unit ? `${dimM[1]}x${dimM[2]}"` : `${dimM[1]}x${dimM[2]}${unit}`
-      return { motifName, sizeLabel: sz }
-    }
-    const inM = rest.match(/^(\d+(?:\.\d+)?)\s*(in(?:ch(?:es)?)?|")$/i)
-    if (inM) return { motifName, sizeLabel: `${inM[1]}"` }
-    const metM = rest.match(/^(\d+(?:\.\d+)?)\s*(cm|mm)$/i)
-    if (metM) return { motifName, sizeLabel: `${metM[1]}${metM[2].toLowerCase()}` }
-    for (const sw of SIZE_WORDS_ORDERED) {
-      if (rest.toLowerCase() === sw) return { motifName, sizeLabel: normaliseSizeLabel(sw) }
-    }
-    const snM = rest.match(/^size(\d+)$/i)
-    if (snM) return { motifName, sizeLabel: `Size${snM[1]}` }
-    const strM2 = rest.match(/^str(\d+)$/i)
-    if (strM2) return { motifName, sizeLabel: normaliseSizeLabel(rest) }
-    if (/^\d+$/.test(rest)) return { motifName, sizeLabel: rest }
-    const fuzzy2 = rest.length >= 4 ? closestSizeWord(rest) : null
-    if (fuzzy2) return { motifName, sizeLabel: normaliseSizeLabel(fuzzy2) }
-    return { motifName, sizeLabel: rest || 'Standard' }
-  }
-
-  // ── Flat file: motif = full filename (no merging by name similarity).
-  // Size label extracted from filename for display (loose-mode) only — never affects grouping.
-  const flatMotifName = splitCamelCase(nameNoExt).trim()
-
-  const sizeN = nameNoExt.match(/^(.+?)(Size\d+)$/i)
-  if (sizeN) return { motifName: splitCamelCase(sizeN[1]).trim() || flatMotifName, sizeLabel: sizeN[2] }
-
-  const nxn = nameNoExt.match(/^(.+?)(\d+x\d+)$/i)
-  if (nxn) return { motifName: flatMotifName, sizeLabel: nxn[2] }
-
-  const inchMatch = nameNoExt.match(/^(.+?)[ _](\d+(?:\.\d+)?)[ _]*(inc\w*|in(?![a-z])|")$/i)
-  if (inchMatch) return { motifName: flatMotifName, sizeLabel: `${inchMatch[2]}"` }
-
-  const metricMatch = nameNoExt.match(/^(.+?)[ _](\d+(?:\.\d+)?)[ _]*(cm|mm)$/i)
-  if (metricMatch) return { motifName: flatMotifName, sizeLabel: `${metricMatch[2]}${metricMatch[3].toLowerCase()}` }
-
-  const sml = nameNoExt.match(/^(.+?)[ _]([SML]|X[SL]|XXL|XXS)$/i)
-  if (sml) return { motifName: flatMotifName, sizeLabel: sml[2].toUpperCase() }
-
-  // str1 / str2 / str3 (størrelse/storlek)
-  const strM = nameNoExt.match(/^(.+?)[ _](str\d+)$/i)
-  if (strM) return { motifName: splitCamelCase(strM[1]).trim() || flatMotifName, sizeLabel: normaliseSizeLabel(strM[2]) }
-
-  for (const sw of SIZE_WORDS_ORDERED) {
-    const swm = nameNoExt.match(new RegExp(`^(.+?)[ _]${sw}$`, 'i'))
-    if (swm) return { motifName: splitCamelCase(swm[1]).trim() || flatMotifName, sizeLabel: normaliseSizeLabel(sw) }
-  }
-
-  // Typo-tolerant SIZE_WORD match on the last underscore/space segment (e.g. "smallst" → "Small")
-  const lastSeg = nameNoExt.split(/[ _]/).pop() ?? ''
-  const fuzzy = closestSizeWord(lastSeg)
-  if (fuzzy) {
-    const motifPart = nameNoExt.slice(0, nameNoExt.length - lastSeg.length).replace(/[ _]+$/, '')
-    return { motifName: splitCamelCase(motifPart).trim() || flatMotifName, sizeLabel: normaliseSizeLabel(fuzzy) }
-  }
-
-  return { motifName: flatMotifName, sizeLabel: 'Standard' }
 }
 
 // ── PES rendering helpers ──────────────────────────────────────────────────────
@@ -896,8 +702,18 @@ function KategoriEditor({ kategorier, onChange }: {
 
 // ── Upload Modal ───────────────────────────────────────────────────────────────
 
-function UploadModal({ onDone, onClose }: {
-  onDone: (results: Embroidery[], summary: string) => void
+type PesEntry = { name: string; path: string; getData: () => Promise<Uint8Array> }
+type ImgEntry = { name: string; path: string; ext: string; getData: () => Promise<Uint8Array> }
+type UploadBatch = { pes: PesEntry[]; img: ImgEntry[]; bx: BxFil[]; name: string }
+type UploadMode = 'loose' | 'bundle'
+
+function fileBytes(file: File): Promise<Uint8Array> {
+  return file.arrayBuffer().then(b => new Uint8Array(b))
+}
+
+function UploadModal({ onDone, onUndone, onClose }: {
+  onDone: (results: Embroidery[], summary: string, importId: string) => void
+  onUndone: () => void
   onClose: () => void
 }) {
   const [progress, setProgress] = useState('')
@@ -905,11 +721,14 @@ function UploadModal({ onDone, onClose }: {
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [errorDetails, setErrorDetails] = useState<ErrorDetails | null>(null)
-  const [doneResult, setDoneResult] = useState<{ results: Embroidery[]; summary: string } | null>(null)
-  const [uploadMode, setUploadMode] = useState<'loose' | 'bundle'>('loose')
+  const [doneResult, setDoneResult] = useState<{ results: Embroidery[]; summary: string; importId: string } | null>(null)
+  const [uploadMode, setUploadMode] = useState<UploadMode>('loose')
   const [bxMeldinger, setBxMeldinger] = useState<string[]>([])
   const [bundleName, setBundleName] = useState('')
   const [dragOver, setDragOver] = useState(false)
+  // «Dette ser ut som en bundle»: the batches are collected, nothing is uploaded yet.
+  const [bundleVarsel, setBundleVarsel] = useState<{ batches: UploadBatch[]; meldinger: string[]; importId: string; sjekk: OpplastingSjekk } | null>(null)
+  const [angrer, setAngrer] = useState(false)
   const zipRef = useRef<HTMLInputElement>(null)
   const pesRef = useRef<HTMLInputElement>(null)
   const folderRef = useRef<HTMLInputElement>(null)
@@ -918,21 +737,68 @@ function UploadModal({ onDone, onClose }: {
     if (folderRef.current) folderRef.current.setAttribute('webkitdirectory', '')
   }, [])
 
+  function fail(err: unknown) {
+    setUploading(false)
+    setError(err instanceof Error ? err.message : 'Noe gikk galt')
+    setErrorDetails(describeError(err))
+  }
+
   async function handleFiles(files: File[]) {
+    // Every row this upload makes carries it, so «Angre importen» can take all of them.
+    const importId = crypto.randomUUID()
     setUploading(true)
     setError(null)
     setErrorDetails(null)
     setDoneResult(null)
     setBxMeldinger([])
-    const bxMeldingerSamlet: string[] = []
+    setBundleVarsel(null)
+    let samlet: { batches: UploadBatch[]; meldinger: string[] }
     try {
-      type PesEntry = { name: string; path: string; getData: () => Promise<Uint8Array> }
-      type ImgEntry = { name: string; path: string; ext: string; getData: () => Promise<Uint8Array> }
-
-      function fileBytes(file: File): Promise<Uint8Array> {
-        return file.arrayBuffer().then(b => new Uint8Array(b))
+      samlet = await collectBatches(files)
+    } catch (err) {
+      fail(err)
+      return
+    }
+    if (uploadMode === 'loose') {
+      const sjekk = sjekkOpplasting(samlet.batches.filter(b => b.pes.length > 0)
+        .map(b => ({ pesStier: b.pes.map(p => p.path), bxAntall: b.bx.length })))
+      if (sjekk.erBundle) {
+        setUploading(false)
+        setProgress('')
+        setBundleVarsel({ ...samlet, importId, sjekk })
+        return
       }
+    }
+    await uploadBatches(samlet.batches, uploadMode, samlet.meldinger, importId)
+  }
 
+  function chooseAfterWarning(mode: UploadMode | null) {
+    const v = bundleVarsel
+    setBundleVarsel(null)
+    if (!v || !mode) return
+    setUploadMode(mode)
+    setUploading(true)
+    void uploadBatches(v.batches, mode, v.meldinger, v.importId)
+  }
+
+  async function undoImport() {
+    if (!doneResult) return
+    setAngrer(true)
+    setError(null)
+    try {
+      await moveImportToTrash(doneResult.importId)
+      onUndone()
+    } catch (err) {
+      setAngrer(false)
+      setError(err instanceof Error ? err.message : 'Klarte ikke angre importen')
+    }
+  }
+
+  // ── Phase 2: uploads the collected batches. The mode is a parameter, not read from
+  //    state: after the bundle warning, this runs from a closure that still holds the old mode.
+  async function uploadBatches(batches: UploadBatch[], mode: UploadMode, meldinger: string[], importId: string) {
+    const bxMeldingerSamlet: string[] = [...meldinger]
+    try {
       const results: Embroidery[] = []
       let failedFiles = 0
       let previewsAttempted = 0
@@ -942,6 +808,7 @@ function UploadModal({ onDone, onClose }: {
         pesFiles: PesEntry[],
         imageFiles: ImgEntry[],
         batchName: string,
+        mode: UploadMode,
         onFileDone: () => void = () => {},
         bxFiles: BxFil[] = [],
       ) {
@@ -951,11 +818,12 @@ function UploadModal({ onDone, onClose }: {
           }
           return
         }
-        const zipBundleName = bundleName.trim() || batchName
+        // batchName already holds the bundle name typed in the modal, when there is one.
+        const zipBundleName = batchName
 
         const motifMap = new Map<string, { sizeLabel: string; pesFile: PesEntry }[]>()
 
-        if (uploadMode === 'loose') {
+        if (mode === 'loose') {
           // All PES files in this batch belong to ONE motif — the user said so.
           // Use the batch name as the motif name; derive a per-file size label
           // from the filename heuristic (falls back to a running counter).
@@ -1148,6 +1016,7 @@ function UploadModal({ onDone, onClose }: {
                 customImage: '', useCustomImage: false,
                 sizes: [embSize],
                 notater: '',
+                importId,
               }
               const { data: rows, error: insErr } = await supabase
                 .from('embroidery').insert({ data: splitData }).select()
@@ -1168,6 +1037,7 @@ function UploadModal({ onDone, onClose }: {
               useCustomImage: false,
               sizes: embSizes,
               notater: '',
+              importId,
             }
 
             const { data: rows, error: insErr } = await supabase
@@ -1183,7 +1053,7 @@ function UploadModal({ onDone, onClose }: {
         }
 
         // If bundle mode: create bundle and link motifs
-        if (uploadMode === 'bundle' && batchResults.length > 0) {
+        if (mode === 'bundle' && batchResults.length > 0) {
           setProgress(`Oppretter bundle «${zipBundleName}»…`)
           const firstCover = batchResults[0]?.data.coverImage || ''
           const bundleData: EmbroideryBundleData = {
@@ -1194,6 +1064,7 @@ function UploadModal({ onDone, onClose }: {
             customImage: '',
             useCustomImage: false,
             notater: '',
+            importId,
           }
           const { data: bundleRows, error: bundleErr } = await supabase
             .from('embroidery_bundles')
@@ -1222,7 +1093,7 @@ function UploadModal({ onDone, onClose }: {
             }
           }
         } else if (bxFiles.length > 0) {
-          bxMeldingerSamlet.push(uploadMode === 'bundle'
+          bxMeldingerSamlet.push(mode === 'bundle'
             ? `${batchName}: ${bxFiles.length} BX-filer ikke lest inn — ingen motiver ble lastet opp`
             : `${batchName}: ${bxFiles.length} BX-filer ignorert — fontmetrikk leses bare inn i bundle-modus`)
         }
@@ -1230,78 +1101,13 @@ function UploadModal({ onDone, onClose }: {
         results.push(...batchResults)
       }
 
-      // Separate files by type
-      const zipFiles = files.filter(f => /\.zip$/i.test(f.name))
-      const pesRawFiles = files.filter(f => /\.pes$/i.test(f.name))
-      const imgRawFiles = files.filter(f => /\.(bmp|jpg|jpeg|png)$/i.test(f.name))
-      const bxRawFiles = files.filter(f => /\.bx$/i.test(f.name))
-
-      // ── Phase 1: Collect all batches (unzip ZIPs) without processing them yet.
-      //    This lets us count total PES files across the whole job before starting.
-      type Batch = { pes: PesEntry[]; img: ImgEntry[]; bx: BxFil[]; name: string }
-      const batches: Batch[] = []
-
-      const JSZip = (await import('jszip')).default
-      for (const zipFile of zipFiles) {
-        setProgress(`Pakker ut ${zipFile.name}…`)
-        const zip = await JSZip.loadAsync(zipFile)
-
-        const zipPes: PesEntry[] = []
-        const zipImg: ImgEntry[] = []
-        const zipBx: BxFil[] = []
-
-        // JSZip reads entry names directly from ZIP binary headers — original case is preserved.
-        zip.forEach((relativePath, zipEntry) => {
-          if (zipEntry.dir) return
-          const lower = relativePath.toLowerCase()
-          // Windows-bygde ZIP-er kan ha \ som stiseparator internt i arkivet — uten denne
-          // normaliseringen blir hele den interne stien (med backslash og alt) brukt som
-          // filnavn, som til slutt ender opp i storage-objektnøkkelen og gir en ubrukelig
-          // (%5C-kodet) URL. parsePesPath/pathCategory normaliserer allerede — dette var
-          // det eneste stedet som ikke gjorde det.
-          const name = relativePath.replace(/\\/g, '/').split('/').pop() ?? relativePath
-          if (lower.endsWith('.pes')) {
-            zipPes.push({ name, path: relativePath, getData: () => zipEntry.async('uint8array') })
-          } else if (lower.endsWith('.bx')) {
-            zipBx.push({ sti: relativePath, getData: () => zipEntry.async('uint8array') })
-          } else if (/\.(bmp|jpg|jpeg|png)$/.test(lower)) {
-            const ext = lower.split('.').pop()!
-            zipImg.push({ name, path: relativePath, ext, getData: () => zipEntry.async('uint8array') })
-          }
-        })
-
-        const batchName = bundleName.trim() ||
-          zipFile.name.replace(/\.zip$/i, '').replace(/[-_]/g, ' ')
-        batches.push({ pes: zipPes, img: zipImg, bx: zipBx, name: batchName })
-      }
-
-      if (pesRawFiles.length > 0) {
-        const pesBatch: PesEntry[] = pesRawFiles.map(f => ({
-          name: f.name,
-          path: f.webkitRelativePath || f.name,
-          getData: () => fileBytes(f),
-        }))
-        const imgBatch: ImgEntry[] = imgRawFiles.map(f => {
-          const ext = f.name.toLowerCase().split('.').pop()!
-          return { name: f.name, path: f.webkitRelativePath || f.name, ext, getData: () => fileBytes(f) }
-        })
-        const firstRelative = pesRawFiles[0].webkitRelativePath
-        const looseDefaultName = firstRelative
-          ? firstRelative.split('/')[0]
-          : pesRawFiles[0].name.replace(/\.pes$/i, '')
-        const bxBatch: BxFil[] = bxRawFiles.map(f => ({ sti: f.webkitRelativePath || f.name, getData: () => fileBytes(f) }))
-        batches.push({ pes: pesBatch, img: imgBatch, bx: bxBatch, name: bundleName.trim() || looseDefaultName })
-      } else if (bxRawFiles.length > 0) {
-        bxMeldingerSamlet.push(`${bxRawFiles.length} BX-filer uten PES-filer — bruk «Last inn BX» på bundlen i stedet`)
-      }
-
-      // ── Phase 2: Count total PES files, then process all batches with progress tracking.
+      // ── Count total PES files, then process all batches with progress tracking.
       const totalPes = Math.max(1, batches.reduce((s, b) => s + b.pes.length, 0))
       let donePes = 0
       setProgressPct(0)
 
       for (const batch of batches) {
-        await processBatch(batch.pes, batch.img, batch.name, () => {
+        await processBatch(batch.pes, batch.img, batch.name, mode, () => {
           donePes++
           setProgressPct(Math.round(donePes / totalPes * 100))
         }, batch.bx)
@@ -1321,12 +1127,78 @@ function UploadModal({ onDone, onClose }: {
       // Show an explicit end state with a close button instead of auto-closing —
       // the PES files are already uploaded at this point, so the modal must never
       // be able to get stuck even if something downstream (e.g. a preview) failed.
-      setDoneResult({ results, summary })
+      setDoneResult({ results, summary, importId })
     } catch (err) {
-      setUploading(false)
-      setError(err instanceof Error ? err.message : 'Noe gikk galt')
-      setErrorDetails(describeError(err))
+      fail(err)
     }
+  }
+
+  // ── Phase 1: Collect all batches (unzip ZIPs) without uploading anything. This lets
+  //    us count total PES files across the whole job, and check for a bundle, first.
+  async function collectBatches(files: File[]): Promise<{ batches: UploadBatch[]; meldinger: string[] }> {
+    const meldinger: string[] = []
+    // Separate files by type
+    const zipFiles = files.filter(f => /\.zip$/i.test(f.name))
+    const pesRawFiles = files.filter(f => /\.pes$/i.test(f.name))
+    const imgRawFiles = files.filter(f => /\.(bmp|jpg|jpeg|png)$/i.test(f.name))
+    const bxRawFiles = files.filter(f => /\.bx$/i.test(f.name))
+
+    const batches: UploadBatch[] = []
+
+    const JSZip = (await import('jszip')).default
+    for (const zipFile of zipFiles) {
+      setProgress(`Pakker ut ${zipFile.name}…`)
+      const zip = await JSZip.loadAsync(zipFile)
+
+      const zipPes: PesEntry[] = []
+      const zipImg: ImgEntry[] = []
+      const zipBx: BxFil[] = []
+
+      // JSZip reads entry names directly from ZIP binary headers — original case is preserved.
+      zip.forEach((relativePath, zipEntry) => {
+        if (zipEntry.dir) return
+        const lower = relativePath.toLowerCase()
+        // Windows-bygde ZIP-er kan ha \ som stiseparator internt i arkivet — uten denne
+        // normaliseringen blir hele den interne stien (med backslash og alt) brukt som
+        // filnavn, som til slutt ender opp i storage-objektnøkkelen og gir en ubrukelig
+        // (%5C-kodet) URL. parsePesPath/pathCategory normaliserer allerede — dette var
+        // det eneste stedet som ikke gjorde det.
+        const name = relativePath.replace(/\\/g, '/').split('/').pop() ?? relativePath
+        if (lower.endsWith('.pes')) {
+          zipPes.push({ name, path: relativePath, getData: () => zipEntry.async('uint8array') })
+        } else if (lower.endsWith('.bx')) {
+          zipBx.push({ sti: relativePath, getData: () => zipEntry.async('uint8array') })
+        } else if (/\.(bmp|jpg|jpeg|png)$/.test(lower)) {
+          const ext = lower.split('.').pop()!
+          zipImg.push({ name, path: relativePath, ext, getData: () => zipEntry.async('uint8array') })
+        }
+      })
+
+      const batchName = bundleName.trim() ||
+        zipFile.name.replace(/\.zip$/i, '').replace(/[-_]/g, ' ')
+      batches.push({ pes: zipPes, img: zipImg, bx: zipBx, name: batchName })
+    }
+
+    if (pesRawFiles.length > 0) {
+      const pesBatch: PesEntry[] = pesRawFiles.map(f => ({
+        name: f.name,
+        path: f.webkitRelativePath || f.name,
+        getData: () => fileBytes(f),
+      }))
+      const imgBatch: ImgEntry[] = imgRawFiles.map(f => {
+        const ext = f.name.toLowerCase().split('.').pop()!
+        return { name: f.name, path: f.webkitRelativePath || f.name, ext, getData: () => fileBytes(f) }
+      })
+      const firstRelative = pesRawFiles[0].webkitRelativePath
+      const looseDefaultName = firstRelative
+        ? firstRelative.split('/')[0]
+        : pesRawFiles[0].name.replace(/\.pes$/i, '')
+      const bxBatch: BxFil[] = bxRawFiles.map(f => ({ sti: f.webkitRelativePath || f.name, getData: () => fileBytes(f) }))
+      batches.push({ pes: pesBatch, img: imgBatch, bx: bxBatch, name: bundleName.trim() || looseDefaultName })
+    } else if (bxRawFiles.length > 0) {
+      meldinger.push(`${bxRawFiles.length} BX-filer uten PES-filer — bruk «Last inn BX» på bundlen i stedet`)
+    }
+    return { batches, meldinger }
   }
 
   function handleDrop(e: React.DragEvent) {
@@ -1352,7 +1224,7 @@ function UploadModal({ onDone, onClose }: {
           )}
         </div>
 
-        {!uploading && !doneResult && (
+        {!uploading && !doneResult && !bundleVarsel && (
           <>
             {/* Mode toggle */}
             <div className="mb-4">
@@ -1422,6 +1294,50 @@ function UploadModal({ onDone, onClose }: {
               <span className="truncate">{progress || 'Behandler…'}</span>
             </div>
           </div>
+        ) : bundleVarsel ? (
+          <div className="space-y-4">
+            <div>
+              <h3 className="text-base font-medium text-stone-800">Dette ser ut som en bundle</h3>
+              <p className="text-sm text-stone-600 mt-1">
+                Som løse blir hver opplasting ett motiv med alle filene som størrelser.
+                {' '}{bundleVarsel.sjekk.filer} PES-fil{bundleVarsel.sjekk.filer === 1 ? '' : 'er'} blir
+                {' '}{bundleVarsel.sjekk.motiver} motiv{bundleVarsel.sjekk.motiver === 1 ? '' : 'er'} som bundle.
+              </p>
+            </div>
+            {bundleVarsel.sjekk.eksempler.length > 0 && (
+              <p className="text-sm text-stone-600">
+                For eksempel: {bundleVarsel.sjekk.eksempler.map(n => `«${n}»`).join(', ')}
+                {bundleVarsel.sjekk.motiver > bundleVarsel.sjekk.eksempler.length ? ' …' : ''}
+              </p>
+            )}
+            <div className="text-xs text-stone-500 bg-stone-50 rounded-xl px-3 py-2">
+              <p className="mb-1">Dette slo til:</p>
+              <ul className="list-disc pl-4 space-y-0.5">
+                {bundleVarsel.sjekk.tegn.map((t, i) => <li key={i}>{beskrivTegn(t)}</li>)}
+              </ul>
+            </div>
+            <div className="space-y-2">
+              <button
+                autoFocus
+                onClick={() => chooseAfterWarning('bundle')}
+                className="w-full py-2.5 bg-stone-800 text-white text-sm rounded-xl hover:bg-stone-700 transition-colors ring-2 ring-offset-2 ring-[#C9A57A]"
+              >
+                Legg til som bundle
+              </button>
+              <button
+                onClick={() => chooseAfterWarning('loose')}
+                className="w-full py-2.5 border border-stone-200 rounded-xl text-sm text-stone-600 hover:bg-stone-50 transition-colors"
+              >
+                Fortsett som løse
+              </button>
+              <button
+                onClick={() => chooseAfterWarning(null)}
+                className="w-full py-2.5 text-sm text-stone-500 hover:text-stone-700 transition-colors"
+              >
+                Avbryt
+              </button>
+            </div>
+          </div>
         ) : doneResult ? (
           <div className="py-5 space-y-4">
             <div className="flex items-center gap-3 text-stone-600">
@@ -1438,12 +1354,24 @@ function UploadModal({ onDone, onClose }: {
                 {bxMeldinger.map((m, i) => <li key={i}>{m}</li>)}
               </ul>
             )}
-            <button
-              onClick={() => onDone(doneResult.results, doneResult.summary)}
-              className="w-full py-2.5 bg-stone-800 text-white text-sm rounded-xl hover:bg-stone-700 transition-colors"
-            >
-              Lukk
-            </button>
+            <div className="flex gap-2">
+              {doneResult.results.length > 0 && (
+                <button
+                  onClick={() => void undoImport()}
+                  disabled={angrer}
+                  className="flex-1 py-2.5 border border-stone-200 rounded-xl text-sm text-stone-600 hover:bg-stone-50 transition-colors disabled:opacity-50"
+                >
+                  {angrer ? 'Angrer …' : 'Angre importen'}
+                </button>
+              )}
+              <button
+                onClick={() => onDone(doneResult.results, doneResult.summary, doneResult.importId)}
+                disabled={angrer}
+                className="flex-1 py-2.5 bg-stone-800 text-white text-sm rounded-xl hover:bg-stone-700 transition-colors disabled:opacity-50"
+              >
+                Lukk
+              </button>
+            </div>
           </div>
         ) : (
           <div className="space-y-3">
@@ -2841,7 +2769,10 @@ export default function EmbroideryPage() {
   const [showMergeBundles, setShowMergeBundles] = useState(false)
   const [katDropdownOpen, setKatDropdownOpen] = useState(false)
   const [sortDropdownOpen, setSortDropdownOpen] = useState(false)
-  const [uploadSummary, setUploadSummary] = useState<string | null>(null)
+  // importId: the upload the message is about, for «Angre importen» while it is shown.
+  const [uploadSummary, setUploadSummaryState] = useState<{ text: string; importId?: string } | null>(null)
+  const setUploadSummary = (text: string | null, importId?: string) => setUploadSummaryState(text ? { text, importId } : null)
+  const [undoingImport, setUndoingImport] = useState(false)
   const [orderSaving, setOrderSaving] = useState(false)
   const [orderSaved, setOrderSaved] = useState(false)
   const katDropdownRef = useRef<HTMLDivElement>(null)
@@ -3040,10 +2971,30 @@ export default function EmbroideryPage() {
     setUploadSummary(`${selected.length} motiver slått sammen til «${base.data.navn}»`)
   }
 
-  function handleUploadDone(_results: Embroidery[], summary: string) {
+  function handleUploadDone(results: Embroidery[], summary: string, importId: string) {
     setShowUpload(false)
     load()
-    if (summary) setUploadSummary(summary)
+    if (summary) setUploadSummary(summary, results.length > 0 ? importId : undefined)
+  }
+
+  // «Angre importen» on the upload modal's end screen: the trash toast offers «Angre».
+  function handleImportUndone() {
+    setShowUpload(false)
+    setUploadSummary(null)
+    load()
+  }
+
+  async function undoImportFromGallery(importId: string) {
+    setUndoingImport(true)
+    try {
+      await moveImportToTrash(importId)
+      setUploadSummary(null)
+      load()
+    } catch (err) {
+      window.alert(err instanceof Error ? err.message : 'Klarte ikke angre importen')
+    } finally {
+      setUndoingImport(false)
+    }
   }
 
   async function handleDragEnd(event: DragEndEvent) {
@@ -3575,7 +3526,7 @@ export default function EmbroideryPage() {
       )}
 
       {showUpload && (
-        <UploadModal onDone={handleUploadDone} onClose={() => setShowUpload(false)} />
+        <UploadModal onDone={handleUploadDone} onUndone={handleImportUndone} onClose={() => setShowUpload(false)} />
       )}
 
       {deleteId && (
@@ -3637,7 +3588,13 @@ export default function EmbroideryPage() {
       {/* Upload summary toast */}
       {uploadSummary && (
         <div className="fixed bottom-[calc(6rem+var(--bottombar-space,0px))] left-1/2 -translate-x-1/2 z-40 px-5 py-3 bg-stone-800 text-white text-sm rounded-2xl shadow-xl flex items-center gap-3 max-w-xs text-center">
-          <span>{uploadSummary}</span>
+          <span>{uploadSummary.text}</span>
+          {uploadSummary.importId && (
+            <button onClick={() => void undoImportFromGallery(uploadSummary.importId!)} disabled={undoingImport}
+              className="text-amber-200 font-medium flex-shrink-0 disabled:opacity-50">
+              {undoingImport ? 'Angrer …' : 'Angre importen'}
+            </button>
+          )}
           <button onClick={() => setUploadSummary(null)} className="text-stone-400 hover:text-white transition-colors flex-shrink-0">
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
