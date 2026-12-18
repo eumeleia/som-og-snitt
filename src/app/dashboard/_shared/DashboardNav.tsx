@@ -20,11 +20,19 @@ interface NavLeaf {
   activeQuery?: { key: string; value: string }
 }
 
+// A leaf without activeQuery is its own page: active on exactly its path.
+function isLeafActive(leaf: NavLeaf, pathname: string, search: URLSearchParams | null): boolean {
+  if (leaf.activeQuery) return search?.get(leaf.activeQuery.key) === leaf.activeQuery.value
+  return pathname === leaf.href
+}
+
 interface NavSection {
   label: string
   icon: IconName
   href?: string
   exact?: boolean
+  // The submenu stands open unless Maria closes it.
+  openByDefault?: boolean
   children?: NavLeaf[]
 }
 
@@ -34,13 +42,14 @@ interface NavSection {
 const HOME: NavSection = { label: 'Hjem', icon: 'home', href: '/dashboard' }
 
 const STRIKK_ICONS: Record<string, IconName> = {
-  '/strikk/oppskrifter': 'book', '/strikk/prosjekter': 'folder', '/strikk/garnlager': 'yarn',
+  '/strikk/oppskrifter': 'book', '/strikk/prosjekter': 'folder', '/strikk/garnlager': 'yarn', '/strikk/teknikker': 'thread',
 }
 
 // Behind «Verktøy» in the tab row on a wider screen; here on a phone, where that row is hidden.
 const TOOL_ICONS: Record<string, IconName> = { '/strikk/gjennomgang': 'check', '/strikk/okefelle': 'plusminus' }
 const STRIKK_TOOL_SECTIONS: NavSection[] = STRIKK_TOOLS.map(t => ({ label: t.label, href: t.href, icon: TOOL_ICONS[t.href] ?? 'gear' }))
 
+// Sewing techniques; the knitting ones are /strikk/teknikker in STRIKK_NAV.
 const TECHNIQUES: NavSection = { label: 'Teknikker', icon: 'scissors', href: '/dashboard/techniques' }
 // One wish list page; it shows the wishes of the mode Maria is in.
 const WISHLIST: NavSection = { label: 'Ønskeliste', icon: 'heart', href: '/dashboard/onskeliste' }
@@ -55,7 +64,6 @@ const GROUPS: { mode: Mode; label: string | null; sections: NavSection[] }[] = [
     sections: [
       ...STRIKK_NAV.map(s => ({ label: s.label, href: s.href, icon: STRIKK_ICONS[s.href] ?? 'yarn' as IconName })),
       WISHLIST,
-      TECHNIQUES,
     ],
   },
   {
@@ -87,9 +95,12 @@ const GROUPS: { mode: Mode; label: string | null; sections: NavSection[] }[] = [
     mode: 'sy',
     label: 'Broderi',
     sections: [
-      // Exact match, so the two pages below do not light up Mine motiver too.
-      { label: 'Mine motiver',       icon: 'leaf',  href: '/dashboard/embroidery', exact: true },
-      { label: 'Broderikomposisjon', icon: 'hoop',  href: '/dashboard/embroidery/arranger' },
+      // Exact match, so the pages below do not light up Bibliotek too.
+      { label: 'Bibliotek',          icon: 'leaf',  href: '/dashboard/embroidery', exact: true },
+      {
+        label: 'Broderikomposisjon', icon: 'hoop', href: '/dashboard/embroidery/arranger', exact: true, openByDefault: true,
+        children: [{ label: 'Lagrede komposisjoner', href: '/dashboard/embroidery/arranger/lagrede' }],
+      },
       { label: 'Bilde til broderi',  icon: 'photo', href: '/dashboard/embroidery/bilde-til-broderi' },
     ],
   },
@@ -111,8 +122,9 @@ function ActiveQuery({ render }: { render: (search: URLSearchParams) => React.Re
   return <>{render(searchParams)}</>
 }
 
-function NavRow({ section, isActive, isOpen, onToggle, onNavigate, search }: {
+function NavRow({ section, pathname, isActive, isOpen, onToggle, onNavigate, search }: {
   section: NavSection
+  pathname: string
   isActive: boolean
   isOpen: boolean
   onToggle: () => void
@@ -145,9 +157,7 @@ function NavRow({ section, isActive, isOpen, onToggle, onNavigate, search }: {
       {hasChildren && isOpen && (
         <div className="mt-0.5 ml-4 pl-4 border-l border-stone-200 space-y-0.5">
           {section.children!.map(leaf => {
-            const leafActive = leaf.activeQuery
-              ? search?.get(leaf.activeQuery.key) === leaf.activeQuery.value
-              : false
+            const leafActive = isLeafActive(leaf, pathname, search)
             return (
               <Link
                 key={leaf.href}
@@ -230,11 +240,12 @@ export function SidebarContent({ onNavigate, onClose }: {
 
   function isOpen(section: NavSection) {
     if (section.label in manualOpen) return manualOpen[section.label]
-    return isSectionActive(section, pathname)
+    return !!section.openByDefault || isSectionActive(section, pathname)
+      || !!section.children?.some(c => !c.activeQuery && isLeafActive(c, pathname, null))
   }
 
   const row = (section: NavSection, search: URLSearchParams | null) => (
-    <NavRow key={section.href ?? section.label} section={section} isActive={isSectionActive(section, pathname)}
+    <NavRow key={section.href ?? section.label} section={section} pathname={pathname} isActive={isSectionActive(section, pathname)}
       isOpen={isOpen(section)} onToggle={() => setManualOpen(m => ({ ...m, [section.label]: !isOpen(section) }))}
       onNavigate={onNavigate} search={search} />
   )

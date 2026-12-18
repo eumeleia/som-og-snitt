@@ -9,6 +9,7 @@ import { roterLokalePunkter, plassertBbox, kombinerBbox, lagRotasjon } from './g
 import { synkroniserSekvens, byggFargePerBlokk, tellSting, tellOmtredninger, type SekvensKontekst } from './sekvens'
 import { ryddOppEnkeltmedlemsgrupper, utvidTilGrupper, nyttUtvalgVedKlikk } from './grupper'
 import { byggMiniatyrSvg } from './miniatyr'
+import { finnSistBrukt, type KomposisjonMotiver } from './sistBrukt'
 import { erEndret, serialiserSnapshot, type KomposisjonSnapshot } from './lagreSnapshot'
 import { hentMineTrader, type MinTrad } from './minTraadpalett'
 import { byggTradoppslag, byggSekvensKontekst } from './kontekst'
@@ -79,12 +80,18 @@ function erUtenforRamme(bbox: BroderiBbox): boolean {
 // aldri den direkte "Lagre"/"Lagre som komposisjon"-knappen, som alltid går rett til
 // lagre() uansett disse to reglene:
 //  - En helt ny, tom komposisjon skal aldri opprettes av seg selv (id null + ingen motiver).
-//  - Et enkeltmotiv åpnet fra biblioteket (startMotiv) skal aldri bli en lagret komposisjon
-//    av seg selv — bare et eksplisitt knappetrykk skal kunne opprette den raden.
-function skalAutolagre(snap: { id: string | null; antallMotiver: number; startMotivSatt: boolean }): boolean {
+//  - Et motiv åpnet fra biblioteket (startMotiv) blir ikke en lagret komposisjon av seg selv
+//    så lenge motivlista er urørt — å åpne og lukke lager ingen rad. Er et motiv lagt til,
+//    flyttet eller fjernet, lagres den som enhver annen komposisjon. Sekvensen telles ikke:
+//    den fylles ut av seg selv når motivet er tolket.
+function skalAutolagre(snap: { id: string | null; antallMotiver: number; urortStartMotiv: boolean }): boolean {
   if (snap.id === null && snap.antallMotiver === 0) return false
-  if (snap.startMotivSatt && snap.id === null) return false
+  if (snap.urortStartMotiv && snap.id === null) return false
   return true
+}
+
+function erUrortStartMotiv(startMotiv: unknown, motiver: PlassertMotiv[], startMotiver: PlassertMotiv[]): boolean {
+  return !!startMotiv && JSON.stringify(motiver) === JSON.stringify(startMotiver)
 }
 
 type SaveStatus = 'idle' | 'saving' | 'saved' | 'error'
@@ -106,12 +113,14 @@ const STEG_A_MALT_HALE_MM: Record<string, Record<string, number>> = {
   },
 }
 
-export function KomposisjonEditor({ komposisjon, biblioteket, onBack, startMotiv }: {
+export function KomposisjonEditor({ komposisjon, biblioteket, onBack, onLagretNy, startMotiv }: {
   komposisjon: BroderiKomposisjon | null
   biblioteket: Embroidery[]
   onBack: () => void
+  // Kalles én gang, når en ny komposisjon har fått sin rad (første lagring).
+  onLagretNy?: (id: string) => void
   // Ett motiv som skal ligge ferdig plassert i en NY komposisjon fra første rendring.
-  // Brukes når biblioteksvisningen (MotivVisning i arranger/page.tsx) åpner et enkeltmotiv
+  // Brukes når motivdetaljen i Bibliotek («Åpne i broderikomposisjon») åpner et enkeltmotiv
   // for redigering: i stedet for et eget, halvt redigeringsverktøy for enkeltmotiv får
   // motivet den fulle editoren med bare seg selv på lerretet. Ignoreres når `komposisjon`
   // er satt — en lagret komposisjon har alltid sine egne motiver.
@@ -136,6 +145,7 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, startMotiv
     }
     return []
   })
+  const startMotiverRef = useRef(motiver)
   const [sekvens, setSekvens] = useState<SekvensElement[]>(komposisjon?.data.sekvens ?? [])
   // Angring dekker BÅDE motiver og sekvens (punkt C, docs/onsker-2026-09-08.md) — en
   // flytting, tilføying eller sletting er like mye en angrebar handling som en
@@ -772,7 +782,8 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, startMotiv
       const miniatyrSvg = komplett
         ? byggMiniatyrSvg(snap.motiver, snap.resolved, snap.sekvens, snap.tradoppslag)
         : sisteKomplettMiniatyrRef.current
-      const body = { data: { navn: snap.navn, motiver: snap.motiver, sekvens: snap.sekvens, miniatyrSvg } }
+      // sistEndret: «Sist brukt» i motivvelgeren sorterer på den (tabellen har ingen updated_at).
+      const body = { data: { navn: snap.navn, motiver: snap.motiver, sekvens: snap.sekvens, miniatyrSvg, sistEndret: new Date().toISOString() } }
       const res = snap.id
         ? await fetch(`/api/broderi-komposisjon/${snap.id}`, {
             method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
@@ -782,7 +793,10 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, startMotiv
           })
       const responseBody = await res.json()
       if (!res.ok) throw new Error(responseBody.error ?? 'Klarte ikke lagre')
-      if (!snap.id) setId(responseBody.id)
+      if (!snap.id) {
+        setId(responseBody.id)
+        onLagretNy?.(responseBody.id)
+      }
       if (komplett) sisteKomplettMiniatyrRef.current = miniatyrSvg
       lagretSnapshotRef.current = { navn: snap.navn, motiver: snap.motiver, sekvens: snap.sekvens }
       setSaveStatus('saved')
@@ -823,7 +837,7 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, startMotiv
   // lagre()-kall (motiver/sekvens følger med, siden data er én sammenhengende jsonb),
   // bare utløst av et annet event.
   function onNavnBlur() {
-    if (!skalAutolagre({ id, antallMotiver: motiver.length, startMotivSatt: !!startMotiv })) return
+    if (!skalAutolagre({ id, antallMotiver: motiver.length, urortStartMotiv: erUrortStartMotiv(startMotiv, motiver, startMotiverRef.current) })) return
     if (harUlagredeEndringer()) lagre()
   }
 
@@ -832,16 +846,17 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, startMotiv
 
   // ── Utgangslagring ved navigasjon ─────────────────────────────────────────────────
   // Nettleserens tilbakeknapp og sidemeny-navigasjon går IKKE via onBack — de avmonterer
-  // KomposisjonEditor direkte (useHistoryVisning i arranger/page.tsx bytter visning,
+  // KomposisjonEditor direkte (arranger/page.tsx bytter editor ved ny adresse,
   // eller en Link i sidemenyen navigerer bort). Denne effektens cleanup er derfor den
   // ENESTE krok som fanger dem begge. "Fire and forget": en cleanup kan ikke være async
   // eller stanse avmonteringen, så lagre() sendes uten å vente — feiler den, mister
   // brukeren de aller siste endringene på nøyaktig den ene turen, men det er likevel
   // langt bedre enn å aldri prøve i det hele tatt.
   useEffect(() => {
+    const startMotiver = startMotiverRef.current
     return () => {
       const snap = latestRef.current
-      if (!skalAutolagre({ id: snap.id, antallMotiver: snap.motiver.length, startMotivSatt: !!snap.startMotiv })) return
+      if (!skalAutolagre({ id: snap.id, antallMotiver: snap.motiver.length, urortStartMotiv: erUrortStartMotiv(snap.startMotiv, snap.motiver, startMotiver) })) return
       if (!erEndret(lagretSnapshotRef.current, { navn: snap.navn, motiver: snap.motiver, sekvens: snap.sekvens })) return
       lagre()
     }
@@ -855,7 +870,7 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, startMotiv
   useEffect(() => {
     function onBeforeUnload(e: BeforeUnloadEvent) {
       const snap = latestRef.current
-      if (!skalAutolagre({ id: snap.id, antallMotiver: snap.motiver.length, startMotivSatt: !!snap.startMotiv })) return
+      if (!skalAutolagre({ id: snap.id, antallMotiver: snap.motiver.length, urortStartMotiv: erUrortStartMotiv(snap.startMotiv, snap.motiver, startMotiverRef.current) })) return
       if (!erEndret(lagretSnapshotRef.current, { navn: snap.navn, motiver: snap.motiver, sekvens: snap.sekvens })) return
       e.preventDefault()
     }
@@ -869,7 +884,7 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, startMotiv
   // editoren med feilen synlig (saveErrorDetails/ErrorDetailsView under) — å navigere
   // bort etter en feilet lagring er nøyaktig det tapet denne oppgaven skal fjerne.
   async function handleTilbake() {
-    if (skalAutolagre({ id, antallMotiver: motiver.length, startMotivSatt: !!startMotiv }) && harUlagredeEndringer()) {
+    if (skalAutolagre({ id, antallMotiver: motiver.length, urortStartMotiv: erUrortStartMotiv(startMotiv, motiver, startMotiverRef.current) }) && harUlagredeEndringer()) {
       const ok = await lagre()
       if (!ok) return
     }
@@ -2361,6 +2376,31 @@ function ValgtBunnlinje({ antall, onFjernValg, onLeggTilValgte }: {
 // (kategorier/kategori-headeren og bundle-innhold, se KRAV 8: filteret skal kunne slås
 // av/på UANSETT hvor i velgeren brukeren står, ikke bare på toppnivå), og trengte ingen
 // closures, bare rene props.
+function SistBruktKort({ navn, bilde, miniatyr, font, onClick }: {
+  navn: string; bilde: string | null; miniatyr?: string | null; font?: boolean; onClick: () => void
+}) {
+  return (
+    <button type="button" onClick={onClick} title={navn}
+      className="flex-shrink-0 w-20 rounded-lg border border-stone-200 bg-white overflow-hidden text-left hover:border-stone-400 transition-colors">
+      <div className="relative w-full aspect-square bg-stone-50">
+        {bilde
+          // eslint-disable-next-line @next/next/no-img-element
+          ? <img src={bilde} alt="" className="w-full h-full object-contain" />
+          : miniatyr
+            // eslint-disable-next-line @next/next/no-img-element
+            ? <img src={`data:image/svg+xml;utf8,${encodeURIComponent(miniatyr)}`} alt="" className="w-full h-full object-contain p-1" />
+            : null}
+        {font && (
+          <div className="absolute inset-0 flex items-center justify-center bg-stone-800/50">
+            <span className="text-white font-serif font-bold text-lg">T</span>
+          </div>
+        )}
+      </div>
+      <p className="px-1.5 py-1 text-[11px] text-stone-600 truncate">{navn}</p>
+    </button>
+  )
+}
+
 function FilterPasserCheckbox({ checked, onChange }: { checked: boolean; onChange: (v: boolean) => void }) {
   return (
     <label className="flex items-center gap-2 cursor-pointer">
@@ -2418,10 +2458,9 @@ function MotivPicker({ biblioteket, onVelg, onVelgFlere, onClose }: {
 }) {
   const [view, setView] = useState<PickerView>({ type: 'kategorier' })
   const [search, setSearch] = useState('')
-  // Standard AV (viser alt) — se KRAV 8: velgeren skal aldri skjule noe pga. størrelse
-  // med mindre brukeren selv har bedt om det. Filteret er fortsatt der for den som vil
-  // ha et ryddigere utvalg, bare ikke lenger påslått som standard.
-  const [filterPaaRamme, setFilterPaaRamme] = useState(false)
+  // Standard PÅ (Maria, 2026-12-18): velgeren viser først det som passer i rammen. Raden
+  // «Sist brukt» følger ikke filteret.
+  const [filterPaaRamme, setFilterPaaRamme] = useState(true)
   // De fire neste speiler seg til modul-nivå-variablene over ved HVER skriving (se
   // setBboxCache/setCacheLastet/setGlobalCounts/setManglerMiniatyrKolonne under) — starter
   // fra modulvariabelen, ikke tom/false, slik at en ny MotivPicker-instans i samme økt ser
@@ -2645,6 +2684,27 @@ function MotivPicker({ biblioteket, onVelg, onVelgFlere, onClose }: {
   const standaloneVMs = useMemo(() =>
     virtuelleMotiver.filter(vm => !vm.bundleId),
     [virtuelleMotiver])
+
+  // «Sist brukt»: motivene i de lagrede komposisjonene, hentet når velgeren åpnes.
+  const [lagredeMotiver, setLagredeMotiver] = useState<KomposisjonMotiver[]>([])
+  useEffect(() => {
+    let alive = true
+    supabase.from('broderi_komposisjon')
+      .select('created_at, motiver:data->motiver, sistEndret:data->>sistEndret')
+      .is('slettet_tid', null)
+      .then(({ data, error }) => {
+        if (error) { console.error('[MotivPicker] sist brukt', error); return }
+        if (alive) setLagredeMotiver((data ?? []) as KomposisjonMotiver[])
+      })
+    return () => { alive = false }
+  }, [])
+  const sistBrukt = useMemo(() => {
+    const fonter = new Set<string>()
+    for (const [bid, b] of bundlerMap) {
+      if (getKats(b.data).some(k => k.toLowerCase() === 'font')) fonter.add(bid)
+    }
+    return finnSistBrukt(lagredeMotiver, virtuelleMotiver, fonter)
+  }, [lagredeMotiver, virtuelleMotiver, bundlerMap])
 
   const alleStoerr = useMemo(() =>
     biblioteket.flatMap(m => (m.data.sizes ?? []).map(s => ({
@@ -3569,6 +3629,21 @@ function MotivPicker({ biblioteket, onVelg, onVelgFlere, onClose }: {
                   placeholder="Søk i hele biblioteket…"
                   className="w-full pl-9 pr-4 py-2 border border-stone-200 rounded-lg text-sm bg-white focus:outline-none focus:ring-2 focus:ring-stone-300" />
               </div>
+              {view.type === 'kategorier' && !searchQ && sistBrukt.length > 0 && (
+                <div className="mb-2">
+                  <p className="text-xs font-semibold text-stone-400 uppercase tracking-wide mb-1.5">Sist brukt</p>
+                  <div className="flex gap-2 overflow-x-auto pb-1 -mx-1 px-1">
+                    {sistBrukt.map(e => e.type === 'font'
+                      ? <SistBruktKort key={`font:${e.bundleId}`} navn={bundlerMap.get(e.bundleId)?.data.navn || 'Font'}
+                          bilde={(() => { const b = bundlerMap.get(e.bundleId); return b ? getBundleCoverImage(b.data) : null })()}
+                          font onClick={() => setView({ type: 'tekst', bundleId: e.bundleId })} />
+                      : <SistBruktKort key={e.vm.key} navn={e.vm.navn}
+                          bilde={e.vm.coverImage || null}
+                          miniatyr={e.vm.sizes.map(s => bboxCache.get(`${s.embroideryId}:${s.sizeId}`)?.miniatyrSvg).find(svg => !!svg) ?? null}
+                          onClick={() => velgVM(e.vm, view)} />)}
+                  </div>
+                </div>
+              )}
               <FilterPasserCheckbox checked={filterPaaRamme} onChange={setFilterPaaRamme} />
             </div>
 

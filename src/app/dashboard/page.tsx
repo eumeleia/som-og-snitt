@@ -172,7 +172,7 @@ export default function DashboardHomePage() {
             emptyText="Ingen aktive syprosjekter."
             cards={syCards}
             links={[
-              { href: '/dashboard/embroidery/arranger', icon: 'hoop', title: 'Broderikomposisjon', text: 'Utforsk og sett sammen motiver' },
+              { href: '/dashboard/embroidery/arranger', icon: 'hoop', title: 'Broderikomposisjon', text: 'Sett sammen motiver og tekst' },
               { href: '/dashboard/recipes', icon: 'book', title: 'Syoppskrifter', text: 'Finn og lag vakre syprosjekter' },
             ]}
           />

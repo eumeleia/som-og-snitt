@@ -4,6 +4,7 @@ export const STRIKK_NAV: { label: string; href: string }[] = [
   { label: 'Oppskrifter', href: '/strikk/oppskrifter' },
   { label: 'Prosjekter', href: '/strikk/prosjekter' },
   { label: 'Garnlager', href: '/strikk/garnlager' },
+  { label: 'Teknikker', href: '/strikk/teknikker' },
 ]
 
 export const STRIKK_TOOLS: { label: string; href: string }[] = [

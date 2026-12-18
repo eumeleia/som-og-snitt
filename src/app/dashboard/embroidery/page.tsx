@@ -3,6 +3,7 @@
 export const dynamic = 'force-dynamic'
 
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
+import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { moveImportToTrash, moveToTrash } from '@/lib/soppelkurv-client'
 import { hentAllePaginert } from '@/lib/supabasePaginering'
@@ -1984,6 +1985,14 @@ function EmbroideryDetail({ item, onBack, onSaved, onDelete }: {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idRef = useRef(item.id)
   const customImgRef = useRef<HTMLInputElement>(null)
+  const router = useRouter()
+  const [velgStorrelse, setVelgStorrelse] = useState(false)
+
+  // A new composition with this motif in the chosen size. Unsaved fields are saved by the
+  // unmount effect below.
+  function apneIKomposisjon(sizeId: string) {
+    router.push(`/dashboard/embroidery/arranger?${new URLSearchParams({ motiv: item.id, storrelse: sizeId })}`)
+  }
 
   function update(patch: Partial<EmbroideryData>) {
     setForm(f => {
@@ -2096,6 +2105,14 @@ function EmbroideryDetail({ item, onBack, onSaved, onDelete }: {
         </div>
         <SaveIndicator status={saveStatus} />
         <button
+          onClick={() => d.sizes.length === 1 ? apneIKomposisjon(d.sizes[0].id) : setVelgStorrelse(v => !v)}
+          disabled={d.sizes.length === 0}
+          aria-expanded={d.sizes.length > 1 ? velgStorrelse : undefined}
+          className="flex-shrink-0 h-9 px-3 rounded-xl bg-stone-800 text-white text-sm hover:bg-stone-700 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+          Åpne i broderikomposisjon
+        </button>
+        <button
           onClick={onDelete}
           aria-label="Slett"
           className="p-2 rounded-xl text-stone-300 hover:text-red-400 hover:bg-red-50 transition-colors"
@@ -2108,6 +2125,20 @@ function EmbroideryDetail({ item, onBack, onSaved, onDelete }: {
       </div>
 
       <div className="max-w-3xl mx-auto px-4 sm:px-6 pb-24 space-y-6">
+        {velgStorrelse && d.sizes.length > 1 && (
+          <section className="bg-white rounded-2xl border border-stone-100 shadow-sm p-5">
+            <h3 className="font-serif text-lg text-stone-700 mb-3">Velg størrelse</h3>
+            <div className="flex flex-wrap gap-2">
+              {sortedSizes(d.sizes).map(size => (
+                <button key={size.id} onClick={() => apneIKomposisjon(size.id)}
+                  className="h-9 px-3 rounded-lg border border-stone-200 bg-white text-sm text-stone-700 hover:border-[#C9A57A] hover:text-[#8B6340] transition-colors">
+                  {size.sizeLabel || 'Uten navn'}
+                  {size.widthMm && size.heightMm ? <span className="ml-1.5 text-xs text-stone-400">{size.widthMm} × {size.heightMm} mm</span> : null}
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
         <section className="bg-white rounded-2xl border border-stone-100 shadow-sm p-5">
           <h3 className="font-serif text-lg text-stone-700 mb-4">Forsidebilde</h3>
           <div className="flex flex-col sm:flex-row gap-5">
@@ -2747,6 +2778,12 @@ function BundleDetail({ bundle, motifs, onBack, onSaved, onDelete, onMotifClick,
 
 // ── Main Page ──────────────────────────────────────────────────────────────────
 
+// The motif of the history entry the page mounts on, when it is a motif detail.
+function lagretMotiv(): { mid: string; from?: string } | null {
+  const s = window.history.state as { emb?: string; mid?: string; from?: string } | null
+  return s?.emb === 'motif' && s.mid ? { mid: s.mid, from: s.from } : null
+}
+
 export default function EmbroideryPage() {
   const [items, setItems] = useState<Embroidery[]>([])
   const [bundles, setBundles] = useState<EmbroideryBundle[]>([])
@@ -2809,7 +2846,8 @@ export default function EmbroideryPage() {
     return () => document.removeEventListener('mousedown', handleClick)
   }, [sortDropdownOpen])
 
-  const load = useCallback(async () => {
+  // gjenopprett: the motif to open once the library is loaded (see the history effect below).
+  const load = useCallback(async (gjenopprett?: { mid: string; from?: string }) => {
     setLoading(true)
     try {
       // id som sekundær sortering: rader satt inn i samme transaksjon (en zip-opplasting med
@@ -2837,6 +2875,15 @@ export default function EmbroideryPage() {
       if (bundleRes.error) throw bundleRes.error
       setItems(embRes.data)
       setBundles(bundleRes.data)
+      const motiv = gjenopprett ? embRes.data.find(i => i.id === gjenopprett.mid) : undefined
+      if (gjenopprett && !motiv) window.history.replaceState({ emb: 'gallery' }, '')
+      if (motiv) {
+        const bundle = gjenopprett?.from === 'bundle' ? bundleRes.data.find(b => b.id === motiv.data.bundleId) : undefined
+        if (bundle) setCurrentBundle(bundle)
+        setCurrentItem(motiv)
+        setPrevView(bundle ? 'bundle' : 'gallery')
+        setView('motif')
+      }
     } catch (err) {
       console.error('embroidery load error:', err)
     } finally {
@@ -2844,7 +2891,7 @@ export default function EmbroideryPage() {
     }
   }, [])
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => { load(lagretMotiv() ?? undefined) }, [load])
 
   // Keep refs in sync so the popstate handler can read latest state without stale closure
   useEffect(() => { viewRef.current = view }, [view])
@@ -2853,7 +2900,8 @@ export default function EmbroideryPage() {
   useEffect(() => { bundlesRef.current = bundles }, [bundles])
 
   useEffect(() => {
-    window.history.replaceState({ emb: 'gallery' }, '')
+    // Back from Broderikomposisjon lands on a motif entry again: load() opens that motif.
+    if (!lagretMotiv()) window.history.replaceState({ emb: 'gallery' }, '')
     function handlePopState(e: PopStateEvent) {
       const state = e.state as { emb?: string; bid?: string } | null
       if (!state?.emb) return
@@ -3237,6 +3285,7 @@ export default function EmbroideryPage() {
     <>
       {/* Search + filters */}
       <div className="w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 mb-0 space-y-3">
+        <h1 className="font-serif text-2xl text-stone-800">Bibliotek</h1>
         <div className="relative w-full min-w-0">
           <svg className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400 pointer-events-none"
             fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -3247,7 +3296,7 @@ export default function EmbroideryPage() {
             type="search"
             value={search}
             onChange={e => setSearch(e.target.value)}
-            placeholder="Søk i broderi…"
+            placeholder="Søk i biblioteket…"
             className="w-full min-w-0 pl-9 pr-4 py-2 border border-stone-200 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-stone-300 shadow-sm"
           />
         </div>
@@ -3422,7 +3471,7 @@ export default function EmbroideryPage() {
             Bilde til broderi
           </a>
 
-          {/* Arranger motiver — lenke til verktøyet for å sette sammen flere motiver */}
+          {/* Broderikomposisjon — lenke til verktøyet for å sette sammen flere motiver */}
           <a
             href="/dashboard/embroidery/arranger"
             className="h-9 px-3 flex items-center gap-1.5 rounded-xl border text-sm transition-colors bg-white text-stone-500 border-stone-200 hover:border-[#C9A57A] hover:text-[#8B6340] whitespace-nowrap"
@@ -3431,7 +3480,7 @@ export default function EmbroideryPage() {
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
                 d="M4 4h6v6H4V4zm10 0h6v6h-6V4zM4 14h6v6H4v-6zm10 3h6M17 14v6" />
             </svg>
-            Arranger motiver
+            Broderikomposisjon
           </a>
         </div>
       </div>
