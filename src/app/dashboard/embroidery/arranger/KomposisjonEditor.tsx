@@ -2236,7 +2236,9 @@ function TextVerktoy({ bundleId, bundleNavn, fontMetrikk, vms, biblioteket, star
     }
     const råd = r.forStor === 'hoyde'
       ? 'Blokka er for høy selv i minste størrelse. Prøv færre linjer, eller slå sammen korte linjer.'
-      : 'Del opp de lengste linjene med Enter, så blokka blir smalere.'
+      : r.forStor === 'begge'
+        ? 'Blokka er både for bred og for høy selv i minste størrelse. Å dele opp linjene gjør den høyere; prøv kortere tekst eller en font med mindre størrelser.'
+        : 'Del opp de lengste linjene med Enter, så blokka blir smalere.'
     setTilpassMelding({ ok: false, tekst: `Ingen av fontens størrelser passer i ${RAMME_GRENSE_MM} × ${RAMME_GRENSE_MM} mm. ${råd}` })
   }
 
