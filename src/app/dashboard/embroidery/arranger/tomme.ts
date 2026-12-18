@@ -97,6 +97,10 @@ export function utledTommeFraMappe(sti: string): string | null {
 const FONTTEGN_NAVN: Record<string, string> = {
   ...Object.fromEntries(Object.entries(TEGNSETTING_NAVN).map(([k, v]) => [k.toLowerCase(), v])),
   amp: '&', coma: ',', dot: '.', peiod: '.', quest: '?', quatations: '"',
+  // Exclamation mark in AE satinstitch font («SYG») and ArtSatin Flowers («SYGN»), checked
+  // against the stitches. «Accent» (a loose accent mark) and «Dash2» (a longer dash next to
+  // «Dash») stay unread: neither is a character of their own that could be confirmed.
+  syg: '!', sygn: '!',
 }
 export function trekkUtFonttegn(identitet: string): Karakter | null {
   const liten = /^([a-zæøå])_low$/i.exec(identitet)

@@ -232,7 +232,9 @@ describe('fontpakke med tommen i mappenavnet', () => {
     expect(['AMP', 'amp', 'Coma', 'comma', 'Dash', 'Dot', 'peiod', 'Quest', 'Slash', 'Apostrophe', 'Plus', 'Hashtag', 'Quatations'].map(tegn))
       .toEqual(['&', '&', ',', ',', '-', '.', '.', '?', '/', "'", '+', '#', '"'])
     expect(tegn('&')).toBe('&')
-    for (const ukjent of ['SYGN', 'SYG', 'Accent', 'Dash2', 'test', 'A b']) expect(tegn(ukjent)).toBeNull()
+    expect(tegn('SYG')).toBe('!')   // AE satinstitch font, seen on the stitches
+    expect(tegn('SYGN')).toBe('!')  // ArtSatin Flowers, seen on the stitches
+    for (const ukjent of ['Accent', 'Dash2', 'test', 'A b']) expect(tegn(ukjent)).toBeNull()
   })
 
   it('lar mappen avgjøre stor bokstav: «o (stor)» er O, ikke o', () => {
