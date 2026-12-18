@@ -282,6 +282,89 @@ export function layoutTekst(
   }
 }
 
+// ── Tekstblokk: several lines, one alignment for the whole block ────────────────────────
+
+export interface BlokkBokstav extends LayoutBokstav {
+  linje: number
+}
+
+export interface BlokkLayout {
+  bokstaver: BlokkBokstav[]
+  mangler: string[]
+  // Actual extent of the placed letter files, in mm. The block is centred on (0,0) by
+  // this extent, so (0,0) is the block's midpoint on the canvas.
+  breddeMm: number
+  hoydeMm: number
+  antallLinjer: number
+}
+
+// Baseline-to-baseline distance where no two lines can touch: the tallest part above the
+// baseline plus the deepest part below it, over every character the font has in this size.
+export function standardLinjeavstandMm(fontData: FontData): number {
+  let over = 0
+  let under = 0
+  for (const t of Object.values(fontData.tegn)) {
+    over = Math.max(over, t.bifMm)
+    under = Math.max(under, t.heightMm - t.bifMm)
+  }
+  return over + under
+}
+
+// Each line goes through layoutTekst unchanged (spaces count in the width), so one line
+// gives the same x positions as before. The block width is the widest line; justering moves
+// the narrower lines inside it.
+export function layoutTekstBlokk(
+  tekst: string,
+  fontData: FontData,
+  opts: { tracking: number; mellomromFaktor: number; justering: 'venstre' | 'midt' | 'hoyre'; linjeavstandMm: number },
+): BlokkLayout {
+  const linjer = tekst.split('\n')
+  const lagt = linjer.map(l => layoutTekst(l, fontData, opts))
+  const blokkBredde = Math.max(0, ...lagt.map(l => l.totalBreddeMm))
+  const mangler: string[] = []
+  const bokstaver: BlokkBokstav[] = []
+  let indeksStart = 0
+  lagt.forEach((lay, i) => {
+    for (const ch of lay.mangler) if (!mangler.includes(ch)) mangler.push(ch)
+    const dxMm = opts.justering === 'venstre' ? (lay.totalBreddeMm - blokkBredde) / 2
+      : opts.justering === 'hoyre' ? (blokkBredde - lay.totalBreddeMm) / 2 : 0
+    const dyTiendedel = Math.round(i * opts.linjeavstandMm * 10)
+    for (const b of lay.bokstaver) {
+      bokstaver.push({
+        ...b,
+        linje: i,
+        indeksITekst: b.indeksITekst + indeksStart,
+        posXTiendedelMm: b.posXTiendedelMm + Math.round(dxMm * 10),
+        posYTiendedelMm: b.posYTiendedelMm + dyTiendedel,
+      })
+    }
+    indeksStart += Array.from(linjer[i]).length + 1 // +1 for the line break
+  })
+
+  if (bokstaver.length === 0) {
+    return { bokstaver, mangler, breddeMm: 0, hoydeMm: 0, antallLinjer: linjer.length }
+  }
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
+  for (const b of bokstaver) {
+    minX = Math.min(minX, b.posXTiendedelMm - b.info.widthMm * 5)
+    maxX = Math.max(maxX, b.posXTiendedelMm + b.info.widthMm * 5)
+    minY = Math.min(minY, b.posYTiendedelMm - b.info.heightMm * 5)
+    maxY = Math.max(maxY, b.posYTiendedelMm + b.info.heightMm * 5)
+  }
+  const cx = Math.round((minX + maxX) / 2)
+  const cy = Math.round((minY + maxY) / 2)
+  for (const b of bokstaver) {
+    b.posXTiendedelMm -= cx
+    b.posYTiendedelMm -= cy
+  }
+  return {
+    bokstaver, mangler,
+    breddeMm: (maxX - minX) / 10,
+    hoydeMm: (maxY - minY) / 10,
+    antallLinjer: linjer.length,
+  }
+}
+
 // ── Mellomrom-glideren PÅ LERRETET (punkt E, docs/onsker-2026-09-08.md) ────────────────
 // To rene funksjoner: den ene måler HVA som allerede står der (til å sette gliderens
 // startverdi uten å gjette), den andre regner NYE X-posisjoner fra en valgt verdi. Ingen
@@ -374,6 +457,61 @@ export interface KalibreringsResultat {
   fellesForskyvningMm: number | null
   // Tegn der |nettoavvik| > 30 % av tegnets egen høyde, ETTER fratrekk.
   advarselTegn: Set<string>
+}
+
+// One letter on the canvas for baseline calibration. linjeKey is set for letters of a text
+// block (tekstId + line): each line has its own vertical position, so line 2's offset is
+// placement, not baseline. null = older text, all of one font treated as one line as before.
+export interface KalibreringsBokstav {
+  tegn: string
+  heightMm: number
+  diffMm: number
+  linjeKey: string | null
+}
+
+export function kalibreringPerLinje(
+  bokstaver: KalibreringsBokstav[],
+): KalibreringsResultat & { perLinje: boolean } {
+  const perTegn = (liste: Array<{ tegn: string; heightMm: number; diffMm: number }>): KalibreringsRad[] => {
+    const akk = new Map<string, { h: number; d: number; n: number }>()
+    for (const b of liste) {
+      const r = akk.get(b.tegn) ?? { h: 0, d: 0, n: 0 }
+      r.h += b.heightMm; r.d += b.diffMm; r.n++
+      akk.set(b.tegn, r)
+    }
+    return [...akk.entries()]
+      .map(([tegn, r]) => ({ tegn, heightMm: r.h / r.n, diffMm: r.d / r.n }))
+      .sort((a, b) => a.tegn.localeCompare(b.tegn))
+  }
+
+  if (!bokstaver.some(b => b.linjeKey != null)) {
+    return { ...trekkFraFellesForskyvning(perTegn(bokstaver)), perLinje: false }
+  }
+
+  const linjer = new Map<string, KalibreringsBokstav[]>()
+  for (const b of bokstaver) {
+    const key = b.linjeKey ?? 'eldre'
+    linjer.set(key, [...(linjer.get(key) ?? []), b])
+  }
+  const netto: Array<{ tegn: string; heightMm: number; diffMm: number }> = []
+  const linjeMedianer: number[] = []
+  for (const liste of linjer.values()) {
+    // One letter alone on a line: its placement and baseline cannot be told apart.
+    if (liste.length < 2) continue
+    const m = median(liste.map(b => b.diffMm))!
+    linjeMedianer.push(m)
+    for (const b of liste) netto.push({ tegn: b.tegn, heightMm: b.heightMm, diffMm: b.diffMm - m })
+  }
+  const rader = perTegn(netto)
+  const advarselTegn = new Set(
+    rader.filter(r => r.heightMm > 0 && Math.abs(r.diffMm) > 0.3 * r.heightMm).map(r => r.tegn),
+  )
+  return {
+    rader,
+    fellesForskyvningMm: linjeMedianer.length > 0 ? median(linjeMedianer) : null,
+    advarselTegn,
+    perLinje: true,
+  }
 }
 
 export function trekkFraFellesForskyvning(rader: KalibreringsRad[]): KalibreringsResultat {

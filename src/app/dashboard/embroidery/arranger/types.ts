@@ -159,6 +159,34 @@ export interface BroderiMotivData {
   fargekjoringer: BroderiFargekjoring[]
 }
 
+export type TekstJustering = 'venstre' | 'midt' | 'hoyre'
+
+// Settings of a text block from the text tool, stored on EVERY letter of the block (same
+// duplication as bundleNavn), so saving, undo and copying carry them without a new column.
+// The size is always one of the font's own digitised sizes; files are never scaled.
+export interface TekstBlokkInnstillinger {
+  tekst: string                 // with \n between lines
+  justering: TekstJustering
+  // Multiple of standardLinjeavstandMm for the chosen size, so it follows a size change.
+  linjeavstandFaktor: number
+  tomme: string
+  // Letter spacing as a share of the x-height. null = the font's default for each size
+  // (saved sporingAndel, then the BX file's ltrSpace, then 0), see sporingForTomme.
+  sporingAndel: number | null
+  mellomromFaktor: number
+}
+
+export interface FontKilde {
+  bundleId: string
+  bundleNavn: string
+  tegn: string
+  tekstId?: string
+  indeks?: number
+  // Only on letters placed as a text block (multi-line text tool). Absent on older text.
+  blokk?: TekstBlokkInnstillinger
+  linje?: number
+}
+
 // En plassert instans av et motiv+størrelse i en komposisjon. posisjon er senteret av
 // motivets EGEN bbox, i 1/10 mm, på et lerret der (0,0) er lerretets midte. rotasjon er
 // i grader, mot klokka rundt motivets eget bbox-senter (matcher SVG/pyembroiderys
@@ -182,7 +210,7 @@ export interface PlassertMotiv {
   // AVSLØRER et ordmellomrom uten noe eget flagg. Uten disse (eldre komposisjoner) kan
   // mellomrom-glideren på lerretet bare falle tilbake til sortering på x, og aldri skille
   // et bokstav- fra et ordmellomrom.
-  fontKilde?: { bundleId: string; bundleNavn: string; tegn: string; tekstId?: string; indeks?: number }
+  fontKilde?: FontKilde
   // Varige grupper (punkt B3, docs/onsker-2026-09-08.md) — en redigeringshjelp på
   // LERRETET (flytt/roter/slett som én enhet, se grupper.ts). Deles av alle medlemmer,
   // duplisert per motiv (samme mønster som fontKilde.bundleNavn) siden det ikke finnes

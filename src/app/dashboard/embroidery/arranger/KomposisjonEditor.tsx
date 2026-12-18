@@ -20,12 +20,18 @@ import {
   type Embroidery, type BroderiMotivData, type BroderiBbox,
   type BroderiKomposisjon, type PlassertMotiv, type SekvensElement, type SekvensKjoring, type EmbroideryBundle,
   type EmbroideryBundleData, type VirtuelMotiv, type VirtuelStorrelse, type FontMetrikk,
+  type FontKilde, type TekstBlokkInnstillinger, type TekstJustering,
   getBundleCoverImage, getKats,
 } from './types'
 import {
-  buildFontData, layoutTekst, klassifiser, malSporingFraPosisjoner, omplasserTekstgruppe,
-  trekkFraFellesForskyvning, type FontData, type TextLayout,
+  klassifiser, malSporingFraPosisjoner, omplasserTekstgruppe, standardLinjeavstandMm,
+  kalibreringPerLinje, type KalibreringsBokstav, type BlokkLayout, type FontData,
 } from './fontUtils'
+import {
+  fontTommer, layoutForInnstillinger, standardSporing, tilpassTilRammen, type FontKontekst,
+  blokkBokstaver, byggBlokkMotiver, erstattBlokkIMotiver, finnBlokkPlassering,
+} from './tekstBlokk'
+import { TekstBlokkPanel } from './TekstBlokkPanel'
 import {
   RAMME_MM, RAMME_GRENSE_MM, type BboxMm,
   velgStandardStorrelse, byggVirtuelleMotiver, beregnRutenettPosisjoner, beregnRutenettCelle,
@@ -199,6 +205,41 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, onLagretNy
   const [mellomromLagrer, setMellomromLagrer] = useState<string | null>(null)
   const [mellomromFeil, setMellomromFeil] = useState<{ key: string; feil: ErrorDetails } | null>(null)
 
+  // ── Tekstblokker (flerlinjet tekst fra tekstverktøyet) ─────────────────────────────
+  // redigerBlokk: a block opened again in the text tool; its result replaces the block.
+  const [redigerBlokk, setRedigerBlokk] = useState<{ tekstId: string; bundleId: string; inn: TekstBlokkInnstillinger } | null>(null)
+  const [blokkMelding, setBlokkMelding] = useState<{ tekstId: string; tekst: string } | null>(null)
+  // Midpoint and rotation taken when a slider in the block panel is grabbed, so dragging it
+  // never drifts the block (same principle as the group rotation snapshot).
+  const blokkDragRef = useRef<{ tekstId: string; plassering: { senterX: number; senterY: number; rotasjonGrader: number } } | null>(null)
+  // The fonts' motifs and metrics, needed to lay a block out again on the canvas. Loaded
+  // only when the composition has a block (the motif picker loads its own copy).
+  const [fontBundler, setFontBundler] = useState<Map<string, EmbroideryBundle> | null>(null)
+  const [fontBundlerVersjon, setFontBundlerVersjon] = useState(0)
+  const harBlokker = useMemo(() => motiver.some(pm => pm.fontKilde?.blokk), [motiver])
+  useEffect(() => {
+    if (!harBlokker) return
+    let alive = true
+    supabase.from('embroidery_bundles').select('*').is('slettet_tid', null).then(({ data, error }) => {
+      if (!alive) return
+      if (error) { console.error('[KomposisjonEditor] Klarte ikke laste fontene', error); return }
+      setFontBundler(new Map(((data ?? []) as EmbroideryBundle[]).map(r => [r.id, r])))
+    })
+    return () => { alive = false }
+  }, [harBlokker, fontBundlerVersjon])
+  const fontKontekster = useMemo(() => {
+    const map = new Map<string, FontKontekst>()
+    if (!fontBundler) return map
+    const perBundle = new Map<string, VirtuelMotiv[]>()
+    for (const vm of byggVirtuelleMotiver(biblioteket, fontBundler)) {
+      if (vm.bundleId) perBundle.set(vm.bundleId, [...(perBundle.get(vm.bundleId) ?? []), vm])
+    }
+    for (const [bid, b] of fontBundler) {
+      map.set(bid, { vms: perBundle.get(bid) ?? [], biblioteket, fontMetrikk: b.data.fontMetrikk })
+    }
+    return map
+  }, [fontBundler, biblioteket])
+
   const [resolved, setResolved] = useState<Record<string, BroderiMotivData>>({})
   const [fetchErrors, setFetchErrors] = useState<Record<string, string>>({})
   const fetchingRef = useRef<Set<string>>(new Set())
@@ -363,7 +404,7 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, onLagretNy
   function leggTilMotiverBolk(
     items: Array<{
       embroideryId: string; sizeId: string; navn: string; x: number; y: number
-      fontKilde?: { bundleId: string; bundleNavn: string; tegn: string; tekstId?: string; indeks?: number }
+      fontKilde?: FontKilde
     }>,
     rutenettUmulig?: boolean,
   ) {
@@ -385,6 +426,54 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, onLagretNy
     setShowPicker(false)
     setRutenettAdvarsel(!!rutenettUmulig)
     for (const item of items) sikreMotivData(item.embroideryId, item.sizeId)
+  }
+
+  // The block's letters laid out from new settings, replacing the old letters of tekstId at
+  // the block's current midpoint and rotation (or the snapshot taken when a slider was grabbed).
+  function byggBlokkErstatning(
+    tekstId: string, bundleId: string, bundleNavn: string,
+    inn: TekstBlokkInnstillinger, layout: BlokkLayout,
+    plassering?: { senterX: number; senterY: number; rotasjonGrader: number },
+  ): { motiver: PlassertMotiv[]; nye: PlassertMotiv[] } {
+    const gamle = blokkBokstaver(motiver, tekstId)
+    const p = plassering ?? finnBlokkPlassering(gamle, gammelBlokkLayout(gamle))
+    const nye = byggBlokkMotiver({
+      layout, inn, bundleId, bundleNavn, tekstId,
+      senterX: p.senterX, senterY: p.senterY, rotasjonGrader: p.rotasjonGrader, gamle, nyId: uid,
+    })
+    return { motiver: ryddOppEnkeltmedlemsgrupper(erstattBlokkIMotiver(motiver, tekstId, nye)), nye }
+  }
+
+  // The layout the block's letters were placed from (their saved settings), or null when
+  // the font is not loaded — finnBlokkPlassering then falls back to the letter centres.
+  function gammelBlokkLayout(gamle: PlassertMotiv[]): BlokkLayout | null {
+    const kilde = gamle[0]?.fontKilde
+    const font = kilde ? fontKontekster.get(kilde.bundleId) : undefined
+    return kilde?.blokk && font ? layoutForInnstillinger(kilde.blokk, font).layout : null
+  }
+
+  function leggTilTekstBlokk(blokk: { bundleId: string; bundleNavn: string; inn: TekstBlokkInnstillinger; layout: BlokkLayout }) {
+    const { bundleId, bundleNavn, inn, layout } = blokk
+    if (layout.bokstaver.length === 0) return
+    let nyeMotiver: PlassertMotiv[]
+    let nye: PlassertMotiv[]
+    if (redigerBlokk) {
+      ({ motiver: nyeMotiver, nye } = byggBlokkErstatning(redigerBlokk.tekstId, bundleId, bundleNavn, inn, layout))
+    } else {
+      nye = byggBlokkMotiver({
+        layout, inn, bundleId, bundleNavn, tekstId: uid(),
+        senterX: 0, senterY: 0, rotasjonGrader: 0, gamle: [], nyId: uid,
+      })
+      nyeMotiver = [...motiver, ...nye]
+    }
+    pushUndoHvisEndret({ motiver, sekvens }, { motiver: nyeMotiver, sekvens })
+    setMotiver(nyeMotiver)
+    setValgtIds(new Set(nye.map(pm => pm.id)))
+    setShowPicker(false)
+    setRedigerBlokk(null)
+    setBlokkMelding(null)
+    setRutenettAdvarsel(false)
+    for (const pm of nye) sikreMotivData(pm.embroideryId, pm.sizeId)
   }
 
   // Fortløpende (rotasjonsglideren for ETT motiv mens den dras) — INGEN angre-push her,
@@ -938,8 +1027,10 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, onLagretNy
   // derfor NETTOAVVIKET, ikke det rå tallet. Med bare ett tegn kan plassering og
   // grunnlinje ikke skilles (fellesForskyvningMm blir null); lagreGrunnlinje nekter da å
   // lagre — se der.
+  // Letters of a text block are measured per line (kalibreringPerLinje): line 2 of a block
+  // lies one line spacing lower, which is placement, not baseline.
   const kalibreringsGrupper = useMemo(() => {
-    type Akk = { bundleNavn: string; perTegn: Map<string, { heightMmSum: number; diffSumMm: number; antall: number }> }
+    type Akk = { bundleNavn: string; bokstaver: KalibreringsBokstav[] }
     const perBundle = new Map<string, Akk>()
     for (const pm of motiver) {
       if (!pm.fontKilde) continue
@@ -949,25 +1040,21 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, onLagretNy
       if (heightMm <= 0) continue
       const naivYTiendedelMm = Math.round(-heightMm / 2 * 10)
       const diffMm = (pm.posisjonYTiendedelMm - naivYTiendedelMm) / 10
-      const gruppe = perBundle.get(pm.fontKilde.bundleId) ?? { bundleNavn: pm.fontKilde.bundleNavn, perTegn: new Map() }
-      const rad = gruppe.perTegn.get(pm.fontKilde.tegn) ?? { heightMmSum: 0, diffSumMm: 0, antall: 0 }
-      rad.heightMmSum += heightMm
-      rad.diffSumMm += diffMm
-      rad.antall += 1
-      gruppe.perTegn.set(pm.fontKilde.tegn, rad)
+      const gruppe = perBundle.get(pm.fontKilde.bundleId) ?? { bundleNavn: pm.fontKilde.bundleNavn, bokstaver: [] }
+      const linjeKey = pm.fontKilde.blokk && pm.fontKilde.tekstId != null
+        ? `${pm.fontKilde.tekstId}:${pm.fontKilde.linje ?? 0}` : null
+      gruppe.bokstaver.push({ tegn: pm.fontKilde.tegn, heightMm, diffMm, linjeKey })
       perBundle.set(pm.fontKilde.bundleId, gruppe)
     }
     return Array.from(perBundle.entries()).map(([bundleId, g]) => {
-      const raaRader = Array.from(g.perTegn.entries())
-        .map(([tegn, r]) => ({ tegn, heightMm: r.heightMmSum / r.antall, diffMm: r.diffSumMm / r.antall }))
-        .sort((a, b) => a.tegn.localeCompare(b.tegn))
-      const { rader, fellesForskyvningMm, advarselTegn } = trekkFraFellesForskyvning(raaRader)
+      const { rader, fellesForskyvningMm, advarselTegn, perLinje } = kalibreringPerLinje(g.bokstaver)
       return {
         bundleId,
         bundleNavn: g.bundleNavn,
         rader: rader.map(r => ({ tegn: r.tegn, heightMm: r.heightMm, draggedDiffMm: r.diffMm })),
         fellesForskyvningMm,
         advarselTegn,
+        perLinje,
       }
     })
   }, [motiver, resolved])
@@ -999,6 +1086,7 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, onLagretNy
       const nyData = { ...bundleRow.data, fontMetrikk: { ...eksisterendeFontMetrikk, tegn: nyttTegnOppslag } }
       const { error: saveErr } = await supabase.from('embroidery_bundles').update({ data: nyData }).eq('id', gruppe.bundleId)
       if (saveErr) throw new Error(saveErr.message)
+      setFontBundlerVersjon(v => v + 1)
       setKalibreringApneBundles(s => { const n = new Set(s); n.delete(gruppe.bundleId); return n })
       setKalibreringOverride(o => {
         const n = { ...o }
@@ -1028,7 +1116,9 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, onLagretNy
     type Akk = { bundleId: string; bundleNavn: string; kjenteIndekser: boolean; ledd: Ledd[] }
     const perGruppe = new Map<string, Akk>()
     for (const pm of motiver) {
-      if (!pm.fontKilde) continue
+      // A text block lays out its lines again from its own panel (TekstBlokkPanel); this
+      // control puts all letters in one row and would break a block with several lines.
+      if (!pm.fontKilde || pm.fontKilde.blokk) continue
       const data = resolved[motivKey(pm.embroideryId, pm.sizeId)]
       if (!data?.bbox) continue
       const widthMm = (data.bbox.max_x - data.bbox.min_x) / 10
@@ -1114,6 +1204,86 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, onLagretNy
     } finally {
       setMellomromLagrer(null)
     }
+  }
+
+  // The block panel shows when the selection holds every letter of exactly one text block
+  // (other motifs may be selected with it, e.g. when the block is grouped with a flower).
+  const valgtBlokk = useMemo(() => {
+    const ider = new Set(valgtMotiver.filter(pm => pm.fontKilde?.blokk && pm.fontKilde.tekstId).map(pm => pm.fontKilde!.tekstId!))
+    if (ider.size !== 1) return null
+    const tekstId = [...ider][0]
+    const bokstaver = blokkBokstaver(motiver, tekstId)
+    if (bokstaver.length === 0 || !bokstaver.every(pm => valgtIds.has(pm.id))) return null
+    const kilde = bokstaver[0].fontKilde!
+    return { tekstId, bokstaver, bundleId: kilde.bundleId, bundleNavn: kilde.bundleNavn, inn: kilde.blokk! }
+  }, [valgtMotiver, motiver, valgtIds])
+
+  const valgtBlokkInfo = useMemo(() => {
+    if (!valgtBlokk) return null
+    const font = fontKontekster.get(valgtBlokk.bundleId)
+    if (!font || font.vms.length === 0) return null
+    const r = layoutForInnstillinger(valgtBlokk.inn, font)
+    return {
+      tommer: fontTommer(font.vms),
+      standardLinjeavstandMm: standardLinjeavstandMm(r.fontData),
+      sporingMm: r.sporingMm,
+      sporingStandardMm: standardSporing(r.fontData, font.fontMetrikk).mm,
+      xHeightMm: r.fontData.metrics.xHeight,
+      breddeMm: r.layout.breddeMm,
+      hoydeMm: r.layout.hoydeMm,
+    }
+  }, [valgtBlokk, fontKontekster])
+
+  function endreBlokk(nyInn: TekstBlokkInnstillinger, modus: 'dra' | 'steg') {
+    if (!valgtBlokk) return
+    const font = fontKontekster.get(valgtBlokk.bundleId)
+    if (!font) return
+    const { layout } = layoutForInnstillinger(nyInn, font)
+    const forrige = layoutForInnstillinger(valgtBlokk.inn, font).layout
+    const nyeMangler = layout.mangler.filter(ch => !forrige.mangler.includes(ch))
+    if (nyeMangler.length > 0 || layout.bokstaver.length === 0) {
+      setBlokkMelding({
+        tekstId: valgtBlokk.tekstId,
+        tekst: `${nyeMangler.map(ch => `«${ch}»`).join(', ') || 'Tegnene'} finnes ikke i ${nyInn.tomme}" i denne fonten. Blokka er ikke endret.`,
+      })
+      return
+    }
+    const dra = modus === 'dra' && blokkDragRef.current?.tekstId === valgtBlokk.tekstId ? blokkDragRef.current : null
+    const res = byggBlokkErstatning(
+      valgtBlokk.tekstId, valgtBlokk.bundleId, valgtBlokk.bundleNavn, nyInn, layout, dra?.plassering,
+    )
+    setBlokkMelding(null)
+    if (!dra) pushUndoHvisEndret({ motiver, sekvens }, { motiver: res.motiver, sekvens })
+    setMotiver(res.motiver)
+    const finnes = new Set(res.motiver.map(pm => pm.id))
+    setValgtIds(new Set([...[...valgtIds].filter(id => finnes.has(id)), ...res.nye.map(pm => pm.id)]))
+    for (const pm of res.nye) sikreMotivData(pm.embroideryId, pm.sizeId)
+  }
+
+  function onBlokkDraStart() {
+    if (!valgtBlokk) return
+    blokkDragRef.current = {
+      tekstId: valgtBlokk.tekstId,
+      plassering: finnBlokkPlassering(valgtBlokk.bokstaver, gammelBlokkLayout(valgtBlokk.bokstaver)),
+    }
+    dragUndoRef.current = { navn, motiver, sekvens }
+  }
+
+  function onBlokkDraSlutt() {
+    blokkDragRef.current = null
+    if (dragUndoRef.current) {
+      pushUndoHvisEndret(dragUndoRef.current, { motiver, sekvens })
+      dragUndoRef.current = null
+    }
+  }
+
+  async function lagreBlokkMellomromStandard() {
+    if (!valgtBlokk || !valgtBlokkInfo) return
+    const xh = valgtBlokkInfo.xHeightMm
+    await lagreMellomromStandard(
+      valgtBlokk.bundleId, `blokk:${valgtBlokk.tekstId}`, valgtBlokkInfo.sporingMm, valgtBlokk.inn.mellomromFaktor * xh, xh,
+    )
+    setFontBundlerVersjon(v => v + 1)
   }
 
   return (
@@ -1310,8 +1480,11 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, onLagretNy
                 </p>
               ) : (
                 <p className="text-xs text-stone-400 mb-3">
-                  Felles forskyvning {gruppe.fellesForskyvningMm.toFixed(1)} mm trukket fra —
-                  det er ordets plassering, ikke grunnlinjen.
+                  {gruppe.perLinje
+                    ? <>Hver linjes egen plassering er trukket fra (median {gruppe.fellesForskyvningMm.toFixed(1)} mm) —
+                      det er linjens plassering, ikke grunnlinjen. Tegn alene på en linje er utelatt.</>
+                    : <>Felles forskyvning {gruppe.fellesForskyvningMm.toFixed(1)} mm trukket fra —
+                      det er ordets plassering, ikke grunnlinjen.</>}
                 </p>
               )}
               <ul className="space-y-2 mb-3">
@@ -1431,6 +1604,25 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, onLagretNy
                 ? 'Velg hele teksten'
                 : 'Velg hele fonten (eldre komposisjon — rekkefølge ukjent)'}
             </button>
+          )}
+          {valgtBlokk && (
+            <TekstBlokkPanel
+              key={valgtBlokk.tekstId}
+              bundleNavn={valgtBlokk.bundleNavn}
+              inn={valgtBlokk.inn}
+              info={valgtBlokkInfo}
+              melding={blokkMelding?.tekstId === valgtBlokk.tekstId ? blokkMelding.tekst : null}
+              onEndre={endreBlokk}
+              onDraStart={onBlokkDraStart}
+              onDraSlutt={onBlokkDraSlutt}
+              onRediger={() => {
+                setRedigerBlokk({ tekstId: valgtBlokk.tekstId, bundleId: valgtBlokk.bundleId, inn: valgtBlokk.inn })
+                setShowPicker(true)
+              }}
+              onLagreStandard={lagreBlokkMellomromStandard}
+              lagrer={mellomromLagrer === `blokk:${valgtBlokk.tekstId}`}
+              feil={mellomromFeil?.key === `blokk:${valgtBlokk.tekstId}` ? mellomromFeil.feil : null}
+            />
           )}
           <div className="grid grid-cols-3 gap-3">
             <label className="block">
@@ -1620,7 +1812,9 @@ export function KomposisjonEditor({ komposisjon, biblioteket, onBack, onLagretNy
           biblioteket={biblioteket}
           onVelg={leggTilMotiv}
           onVelgFlere={leggTilMotiverBolk}
-          onClose={() => setShowPicker(false)}
+          onTekstBlokk={leggTilTekstBlokk}
+          redigerBlokk={redigerBlokk ? { bundleId: redigerBlokk.bundleId, inn: redigerBlokk.inn } : undefined}
+          onClose={() => { setShowPicker(false); setRedigerBlokk(null) }}
         />
       )}
     </div>
@@ -1965,83 +2159,62 @@ function TekstMellomromKontroll({
 
 // ── Tekstverktøy ─────────────────────────────────────────────────────────────
 
-function TextVerktoy({ bundleId, bundleNavn, fontMetrikk, vms, biblioteket, onLeggTil, onBack, onEnkelttegn }: {
+const JUSTERINGER: Array<{ verdi: TekstJustering; navn: string }> = [
+  { verdi: 'venstre', navn: 'Venstre' },
+  { verdi: 'midt', navn: 'Midtstilt' },
+  { verdi: 'hoyre', navn: 'Høyre' },
+]
+
+function TextVerktoy({ bundleId, bundleNavn, fontMetrikk, vms, biblioteket, start, erstatter, onLeggTil, onBack, onEnkelttegn }: {
   bundleId: string
   bundleNavn: string
   fontMetrikk?: FontMetrikk
   vms: VirtuelMotiv[]
   biblioteket: Embroidery[]
-  onLeggTil: (items: Array<{
-    embroideryId: string; sizeId: string; navn: string; x: number; y: number
-    fontKilde?: { bundleId: string; bundleNavn: string; tegn: string; tekstId?: string; indeks?: number }
-  }>) => void
+  // Settings of a block opened again from the canvas («Rediger tekst»).
+  start?: TekstBlokkInnstillinger
+  erstatter?: boolean
+  onLeggTil: (blokk: { bundleId: string; bundleNavn: string; inn: TekstBlokkInnstillinger; layout: BlokkLayout }) => void
   onBack: () => void
   // Vei ut av tekstmodus for en font-bundle: samme tegn kan brukes som ETT motiv, ikke bare
   // som bokstav i en tekst. Uten denne var en «font»-kategorisert bundle låst til
   // tekstverktøyet, og enkelttegn var utilgjengelige når teksten ikke lot seg bygge.
-  onEnkelttegn: () => void
+  onEnkelttegn?: () => void
 }) {
-  const tilgjengeligeTommes = useMemo(() => {
-    const set = new Set<string>()
-    for (const vm of vms) {
-      for (const s of vm.sizes) {
-        if (s.tommeLabel) set.add(s.tommeLabel)
-      }
-    }
-    return Array.from(set).sort((a, b) => parseFloat(a) - parseFloat(b))
-  }, [vms])
+  const tilgjengeligeTommes = useMemo(() => fontTommer(vms), [vms])
+  const font = useMemo<FontKontekst>(() => ({ vms, biblioteket, fontMetrikk }), [vms, biblioteket, fontMetrikk])
 
-  // Ingen gjettet standard lenger (punkt E, docs/onsker-2026-09-08.md) — 0,08 × x-høyde
-  // var begrunnet for en OPPREIST font (ingen sidelagre i filene, min_x = 0), men
-  // Seraphine er kursiv: en skråstilt bboks er bredere enn der bokstaven faktisk møter
-  // den neste, så hullet blir stort selv ved 0 mm — gjetningen traff aldri der. Uten en
-  // lagret sporingAndel for fonten starter glideren derfor rett og slett på 0; den
-  // egentlige startverdien kommer nå fra dra-og-lagre på LERRETET (se
-  // omplasserTekstgruppe/malSporingFraPosisjoner i fontUtils.ts og glideren under
-  // lerretet i hovedkomponenten), ikke fra denne dialogen. sporingAndel er lagret som
-  // andel av x-høyden nettopp for å gjelde i ALLE tommestørrelser — regnes derfor om til
-  // mm på nytt for den tommen som faktisk er valgt, se beregnSporingMm under.
-  // Rekkefølge for startverdien: lagret sporingAndel (satt med øyet) → BX-fila sin
-  // ltrSpace for denne tommen → 0. BX-verdien skrives aldri til sporingAndel, så en lagret
-  // verdi alltid betyr «satt manuelt».
-  function beregnSporing(t: string): { mm: number; kilde: 'manuelt' | 'BX' | 'standard' } {
-    if (!t) return { mm: 0, kilde: 'standard' }
-    const fd = buildFontData(vms, t, biblioteket, fontMetrikk)
-    if (fontMetrikk?.sporingAndel != null) {
-      return { mm: Math.round(fontMetrikk.sporingAndel * fd.metrics.xHeight * 10) / 10, kilde: 'manuelt' }
-    }
-    if (fd.bx?.ltrSpaceMm != null) return { mm: Math.round(fd.bx.ltrSpaceMm * 10) / 10, kilde: 'BX' }
-    return { mm: 0, kilde: 'standard' }
-  }
-  function beregnSporingMm(t: string): number {
-    return beregnSporing(t).mm
-  }
-
-  const [tomme, setTomme] = useState<string>(tilgjengeligeTommes[0] ?? '')
-  const [tekst, setTekst] = useState('')
-  const [tracking, setTracking] = useState(() => beregnSporingMm(tilgjengeligeTommes[0] ?? ''))
+  const [tomme, setTomme] = useState<string>(() =>
+    start && tilgjengeligeTommes.includes(start.tomme) ? start.tomme : (tilgjengeligeTommes[0] ?? ''))
+  const [tekst, setTekst] = useState(start?.tekst ?? '')
+  const [justering, setJustering] = useState<TekstJustering>(start?.justering ?? 'midt')
+  const [linjeavstandFaktor, setLinjeavstandFaktor] = useState(start?.linjeavstandFaktor ?? 1)
+  // Letter spacing as a share of the x-height, so it means the same in every size. null =
+  // the font's default for each size (see standardSporing), until the slider is moved.
+  const [sporingAndel, setSporingAndel] = useState<number | null>(start?.sporingAndel ?? null)
   // mellomromAndel er allerede en x-høyde-andel (samme enhet som mellomromFaktor), så
   // den brukes uendret — se FontMetrikk i types.ts.
-  const [mellomromFaktor, setMellomromFaktor] = useState(() => fontMetrikk?.mellomromAndel ?? 0.6)
+  const [mellomromFaktor, setMellomromFaktor] = useState(() => start?.mellomromFaktor ?? fontMetrikk?.mellomromAndel ?? 0.6)
+  const [tilpassMelding, setTilpassMelding] = useState<{ ok: boolean; tekst: string } | null>(null)
 
-  // Bytt størrelse → regn tracking om til mm på nytt for den nye tommen (samme andel,
-  // annet tall) — «justert under rendring», IKKE en useEffect (unngår et synlig
-  // 0 mm-glimt før korrigering, og trigger-avhengigheten er allerede eksplisitt her).
-  const [forrigeTomme, setForrigeTomme] = useState(tomme)
-  if (tomme !== forrigeTomme) {
-    setForrigeTomme(tomme)
-    setTracking(beregnSporingMm(tomme))
-  }
-
-  const fontData: FontData | null = useMemo(
-    () => tomme ? buildFontData(vms, tomme, biblioteket, fontMetrikk) : null,
-    [vms, tomme, biblioteket, fontMetrikk],
+  const innstillinger: TekstBlokkInnstillinger = useMemo(
+    () => ({ tekst, justering, linjeavstandFaktor, tomme, sporingAndel, mellomromFaktor }),
+    [tekst, justering, linjeavstandFaktor, tomme, sporingAndel, mellomromFaktor],
   )
 
+  const beregnet = useMemo(
+    () => tomme ? layoutForInnstillinger(innstillinger, font) : null,
+    [innstillinger, font, tomme],
+  )
+  const fontData: FontData | null = beregnet?.fontData ?? null
+  const layout: BlokkLayout | null = beregnet && tekst.trim() ? beregnet.layout : null
+  const tracking = beregnet?.sporingMm ?? 0
+  const xHeight = fontData?.metrics.xHeight ?? 0
+  const standardLinjeavstand = fontData ? standardLinjeavstandMm(fontData) : 0
+
   const sporingStart = useMemo(
-    () => beregnSporing(tomme),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [vms, tomme, biblioteket, fontMetrikk],
+    () => fontData ? standardSporing(fontData, fontMetrikk) : { mm: 0, kilde: 'standard' as const },
+    [fontData, fontMetrikk],
   )
 
   const grunnlinjeTelling = useMemo(() => {
@@ -2050,42 +2223,26 @@ function TextVerktoy({ bundleId, bundleNavn, fontMetrikk, vms, biblioteket, onLe
     return n
   }, [fontData])
 
-  const layout: TextLayout | null = useMemo(
-    () => (fontData && tekst.trim()) ? layoutTekst(tekst, fontData, { tracking, mellomromFaktor }) : null,
-    [fontData, tekst, tracking, mellomromFaktor],
-  )
-
-  const alternativStørrelse: string | null = useMemo(() => {
-    if (!layout || (layout.totalBreddeMm <= RAMME_MM && layout.totalHøydeMm <= RAMME_MM)) return null
-    const rene = tekst.replace(/\s/g, '')
-    for (const t of [...tilgjengeligeTommes].reverse()) {
-      if (t === tomme) continue
-      const fd = buildFontData(vms, t, biblioteket, fontMetrikk)
-      const lay = layoutTekst(rene, fd, { tracking, mellomromFaktor })
-      if (lay.totalBreddeMm <= RAMME_MM && lay.totalHøydeMm <= RAMME_MM) return t
-    }
-    return null
-  }, [layout, tilgjengeligeTommes, tomme, tekst, vms, biblioteket, fontMetrikk, tracking, mellomromFaktor])
-
-  const passerBredde = !layout || layout.totalBreddeMm <= RAMME_MM
-  const passerHøyde = !layout || layout.totalHøydeMm <= RAMME_MM
+  const passerBredde = !layout || layout.breddeMm <= RAMME_GRENSE_MM
+  const passerHøyde = !layout || layout.hoydeMm <= RAMME_GRENSE_MM
   const passerIRamme = passerBredde && passerHøyde
 
+  function tilpass() {
+    const r = tilpassTilRammen(innstillinger, tilgjengeligeTommes, font)
+    if (r.tomme) {
+      setTomme(r.tomme)
+      setTilpassMelding({ ok: true, tekst: `${r.tomme}" er den største størrelsen som passer i ${RAMME_GRENSE_MM} × ${RAMME_GRENSE_MM} mm.` })
+      return
+    }
+    const råd = r.forStor === 'hoyde'
+      ? 'Blokka er for høy selv i minste størrelse. Prøv færre linjer, eller slå sammen korte linjer.'
+      : 'Del opp de lengste linjene med Enter, så blokka blir smalere.'
+    setTilpassMelding({ ok: false, tekst: `Ingen av fontens størrelser passer i ${RAMME_GRENSE_MM} × ${RAMME_GRENSE_MM} mm. ${råd}` })
+  }
+
   function leggTil() {
-    if (!layout || !fontData || !tekst.trim() || layout.bokstaver.length === 0) return
-    // Én tekstId for HELE denne innsettingen — sammen med indeks (posisjonen i den
-    // originale strengen) er det slik mellomrom-glideren på lerretet vet hvilke motiver
-    // som hører til samme tekst og i hvilken rekkefølge, uten å gjette fra x-posisjon
-    // (punkt E, docs/onsker-2026-09-08.md).
-    const tekstId = uid()
-    onLeggTil(layout.bokstaver.map(b => ({
-      embroideryId: b.info.embroideryId,
-      sizeId: b.info.sizeId,
-      navn: `${b.tegn} – ${tomme}" (${bundleNavn})`,
-      x: b.posXTiendedelMm,
-      y: b.posYTiendedelMm,
-      fontKilde: { bundleId, bundleNavn, tegn: b.tegn, tekstId, indeks: b.indeksITekst },
-    })))
+    if (!layout || layout.bokstaver.length === 0) return
+    onLeggTil({ bundleId, bundleNavn, inn: innstillinger, layout })
   }
 
   return (
@@ -2099,24 +2256,26 @@ function TextVerktoy({ bundleId, bundleNavn, fontMetrikk, vms, biblioteket, onLe
         </button>
         <div className="min-w-0 flex-1">
           <h3 className="font-serif text-xl text-stone-800 truncate">{bundleNavn}</h3>
-          <p className="text-xs text-stone-400">Legg til tekst</p>
+          <p className="text-xs text-stone-400">{erstatter ? 'Rediger tekst' : 'Legg til tekst'}</p>
         </div>
-        <button
-          onClick={onEnkelttegn}
-          className="flex-shrink-0 h-8 px-3 rounded-lg border border-stone-200 text-xs text-stone-600 hover:border-[#C9A57A] hover:text-[#8B6340] transition-colors"
-        >
-          Sett inn enkelttegn
-        </button>
+        {onEnkelttegn && (
+          <button
+            onClick={onEnkelttegn}
+            className="flex-shrink-0 h-8 px-3 rounded-lg border border-stone-200 text-xs text-stone-600 hover:border-[#C9A57A] hover:text-[#8B6340] transition-colors"
+          >
+            Sett inn enkelttegn
+          </button>
+        )}
       </div>
 
       <div className="overflow-y-auto flex-1 min-h-0 p-5 space-y-5">
 
-        {/* Size selector */}
+        {/* Size selector — only the font's own digitised sizes, never a scaled one */}
         <div>
           <p className="text-xs font-medium text-stone-500 mb-2">Størrelse</p>
           <div className="flex flex-wrap gap-2">
             {tilgjengeligeTommes.map(t => (
-              <button key={t} onClick={() => setTomme(t)}
+              <button key={t} onClick={() => { setTomme(t); setTilpassMelding(null) }}
                 className={`px-3 py-1.5 rounded-lg border text-sm transition-colors ${
                   t === tomme
                     ? 'bg-stone-800 text-white border-stone-800'
@@ -2131,20 +2290,53 @@ function TextVerktoy({ bundleId, bundleNavn, fontMetrikk, vms, biblioteket, onLe
         {/* Text input */}
         <div>
           <p className="text-xs font-medium text-stone-500 mb-2">Tekst</p>
-          <input
-            type="text"
+          <textarea
             value={tekst}
-            onChange={e => setTekst(e.target.value)}
-            placeholder="Skriv tekst…"
+            onChange={e => { setTekst(e.target.value); setTilpassMelding(null) }}
+            placeholder="Skriv tekst… Enter gir ny linje."
             name="broderitekst"
             autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            rows={3}
             autoFocus
-            className="w-full px-3 py-2 border border-stone-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-stone-300"
+            className="w-full px-3 py-2 border border-stone-200 rounded-lg text-base sm:text-sm resize-y focus:outline-none focus:ring-2 focus:ring-stone-300"
           />
+        </div>
+
+        {/* Alignment */}
+        <div>
+          <p className="text-xs font-medium text-stone-500 mb-2">Justering</p>
+          <div className="flex gap-2">
+            {JUSTERINGER.map(j => (
+              <button key={j.verdi} onClick={() => { setJustering(j.verdi); setTilpassMelding(null) }}
+                className={`flex-1 px-3 py-1.5 rounded-lg border text-sm transition-colors ${
+                  j.verdi === justering
+                    ? 'bg-stone-800 text-white border-stone-800'
+                    : 'border-stone-200 text-stone-600 hover:border-stone-400'
+                }`}>
+                {j.navn}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Sliders */}
         <div className="space-y-4">
+          <div>
+            <div className="flex justify-between text-xs text-stone-500 mb-1.5">
+              <span>Linjeavstand</span>
+              <span>{(standardLinjeavstand * linjeavstandFaktor).toFixed(1)} mm</span>
+            </div>
+            <input type="range" min={0.5} max={2} step={0.05} value={linjeavstandFaktor}
+              onChange={e => { setLinjeavstandFaktor(parseFloat(e.target.value)); setTilpassMelding(null) }}
+              className="w-full accent-[#C9A57A]" />
+            <p className="text-[11px] text-stone-400 mt-1">
+              Startverdi {standardLinjeavstand.toFixed(1)} mm — høyeste del over grunnlinjen pluss dypeste
+              del under, målt på fontens filer i {tomme}&quot;
+            </p>
+          </div>
           <div>
             <div className="flex justify-between text-xs text-stone-500 mb-1.5">
               <span>Mellomrom bokstaver</span>
@@ -2154,24 +2346,32 @@ function TextVerktoy({ bundleId, bundleNavn, fontMetrikk, vms, biblioteket, onLe
                en stor font trenger et større sprik enn en liten for samme visuelle
                tetthet. mm-visningen er uendret, bare grensene skalerer med fonten. */}
             <input type="range"
-              min={-0.7 * (fontData?.metrics.xHeight ?? 0)} max={0.5 * (fontData?.metrics.xHeight ?? 0)}
+              min={-0.7 * xHeight} max={0.5 * xHeight}
               step={0.1} value={tracking}
-              onChange={e => setTracking(parseFloat(e.target.value))}
+              onChange={e => {
+                if (xHeight > 0) setSporingAndel(parseFloat(e.target.value) / xHeight)
+                setTilpassMelding(null)
+              }}
               className="w-full accent-[#C9A57A]" />
             <p className="text-[11px] text-stone-400 mt-1">
-              Startverdi {sporingStart.mm.toFixed(1)} mm — {
+              {sporingAndel == null ? 'Fontens standard' : 'Endret'} — standard i {tomme}&quot; er {sporingStart.mm.toFixed(1)} mm, {
                 sporingStart.kilde === 'manuelt' ? 'lagret manuelt'
                   : sporingStart.kilde === 'BX' ? 'fra BX-fila (ltrSpace)'
-                  : 'standard, ingen lagret verdi eller BX'}
+                  : 'ingen lagret verdi eller BX'}
+              {sporingAndel != null && (
+                <button onClick={() => setSporingAndel(null)} className="ml-2 underline hover:text-stone-600">
+                  Bruk standard
+                </button>
+              )}
             </p>
           </div>
           <div>
             <div className="flex justify-between text-xs text-stone-500 mb-1.5">
               <span>Mellomrom ord</span>
-              <span>{mellomromFaktor.toFixed(1)}× x-høyde</span>
+              <span>{mellomromFaktor.toFixed(2)}× x-høyde</span>
             </div>
             <input type="range" min={0.3} max={1.2} step={0.05} value={mellomromFaktor}
-              onChange={e => setMellomromFaktor(parseFloat(e.target.value))}
+              onChange={e => { setMellomromFaktor(parseFloat(e.target.value)); setTilpassMelding(null) }}
               className="w-full accent-[#C9A57A]" />
             <p className="text-[11px] text-stone-400 mt-1">
               Startverdi {(fontMetrikk?.mellomromAndel ?? 0.6).toFixed(2)}× — {
@@ -2212,7 +2412,7 @@ function TextVerktoy({ bundleId, bundleNavn, fontMetrikk, vms, biblioteket, onLe
         {tekst && (
           <div>
             <p className="text-xs font-medium text-stone-500 mb-2">
-              {layout ? `${layout.bokstaver.length} tegn plassert` : 'Ingen data'}
+              {layout ? `${layout.bokstaver.length} tegn plassert på ${layout.antallLinjer} ${layout.antallLinjer === 1 ? 'linje' : 'linjer'}` : 'Ingen data'}
               {layout?.mangler.length ? (
                 <span className="text-amber-600 ml-2">
                   Mangler: {layout.mangler.map(ch => `«${ch}»`).join(', ')}
@@ -2227,41 +2427,52 @@ function TextVerktoy({ bundleId, bundleNavn, fontMetrikk, vms, biblioteket, onLe
                 eller korrigert manuelt.
               </p>
             )}
-            <div className="flex flex-wrap gap-1">
-              {Array.from(tekst).map((ch, i) => {
-                const isSpace = ch === ' '
-                const mangler = !isSpace && fontData && !fontData.tegn[ch]
-                return (
-                  <span key={i}
-                    className={`inline-block rounded px-1.5 py-0.5 text-sm font-mono ${
-                      isSpace ? 'text-stone-300' :
-                      mangler ? 'bg-amber-50 text-amber-600 border border-amber-200' :
-                      'bg-stone-100 text-stone-700'
-                    }`}>
-                    {isSpace ? '·' : ch}
-                  </span>
-                )
-              })}
+            <div className="space-y-1">
+              {tekst.split('\n').map((linje, li) => (
+                <div key={li} className="flex flex-wrap gap-1 min-h-[1.5rem]">
+                  {Array.from(linje).map((ch, i) => {
+                    const isSpace = ch === ' '
+                    const mangler = !isSpace && fontData && !fontData.tegn[ch]
+                    return (
+                      <span key={i}
+                        className={`inline-block rounded px-1.5 py-0.5 text-sm font-mono ${
+                          isSpace ? 'text-stone-300' :
+                          mangler ? 'bg-amber-50 text-amber-600 border border-amber-200' :
+                          'bg-stone-100 text-stone-700'
+                        }`}>
+                        {isSpace ? '·' : ch}
+                      </span>
+                    )
+                  })}
+                </div>
+              ))}
             </div>
           </div>
         )}
 
-        {/* Frame fit indicator */}
+        {/* Frame fit */}
         {layout && layout.bokstaver.length > 0 && (
           <div className={`p-3 rounded-lg text-sm ${passerIRamme ? 'bg-stone-50 text-stone-600' : 'bg-red-50 text-red-600'}`}>
             <p>
-              {layout.totalBreddeMm.toFixed(1)} mm bred
+              {layout.breddeMm.toFixed(1)} mm bred
               {!passerBredde && <span className="font-medium"> — for bred</span>}
               {' · '}
-              {layout.totalHøydeMm.toFixed(1)} mm høy
+              {layout.hoydeMm.toFixed(1)} mm høy
               {!passerHøyde && <span className="font-medium"> — for høy</span>}
+              <span className="text-stone-400"> (grense {RAMME_GRENSE_MM} × {RAMME_GRENSE_MM} mm)</span>
             </p>
-            {!passerIRamme && (
-              <p className="mt-1 text-xs">
-                {alternativStørrelse
-                  ? `Prøv ${alternativStørrelse}" — passer i ${RAMME_MM}×${RAMME_MM} mm`
-                  : `Ingen størrelse passer i ${RAMME_MM}×${RAMME_MM} mm med denne teksten`}
-              </p>
+          </div>
+        )}
+        {tekst.trim() && (
+          <div>
+            <button
+              onClick={tilpass}
+              className="w-full py-2 text-sm border border-stone-300 rounded-lg text-stone-700 hover:border-[#C9A57A] hover:text-[#8B6340] transition-colors"
+            >
+              Tilpass til rammen
+            </button>
+            {tilpassMelding && (
+              <p className={`mt-2 text-xs ${tilpassMelding.ok ? 'text-stone-500' : 'text-red-600'}`}>{tilpassMelding.tekst}</p>
             )}
           </div>
         )}
@@ -2273,9 +2484,9 @@ function TextVerktoy({ bundleId, bundleNavn, fontMetrikk, vms, biblioteket, onLe
           onClick={leggTil}
           disabled={!layout || layout.bokstaver.length === 0}
           className="flex-1 py-2 text-sm bg-stone-800 text-white rounded-lg hover:bg-stone-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors">
-          {layout?.bokstaver.length
-            ? `Legg til ${layout.bokstaver.length} bokstaver`
-            : 'Skriv tekst'}
+          {!layout?.bokstaver.length
+            ? 'Skriv tekst'
+            : erstatter ? 'Erstatt teksten' : `Legg til ${layout.bokstaver.length} bokstaver`}
         </button>
         <button onClick={onBack}
           className="px-4 py-2 text-sm text-stone-400 hover:text-stone-600 transition-colors">
@@ -2442,21 +2653,26 @@ function modulSettGlobalCounts(v: { passer: number; passerIkke: number } | null)
 function modulSettManglerMiniatyrCount(v: number | null) { modulManglerMiniatyrCount = v }
 function modulSettManglerMiniatyrKolonne(v: boolean) { modulManglerMiniatyrKolonne = v }
 
-function MotivPicker({ biblioteket, onVelg, onVelgFlere, onClose }: {
+function MotivPicker({ biblioteket, onVelg, onVelgFlere, onTekstBlokk, redigerBlokk, onClose }: {
   biblioteket: Embroidery[]
   onVelg: (embroideryId: string, sizeId: string, navn: string) => void
-  // rutenettUmulig: kun satt av leggTilValgte (flervalg), aldri av tekstverktøyets
-  // onLeggTil — se beregnRutenettCelle for hva den faktisk betyr.
+  // rutenettUmulig: kun satt av leggTilValgte (flervalg) — se beregnRutenettCelle for hva
+  // den faktisk betyr.
   onVelgFlere: (
     items: Array<{
       embroideryId: string; sizeId: string; navn: string; x: number; y: number
-      fontKilde?: { bundleId: string; bundleNavn: string; tegn: string; tekstId?: string; indeks?: number }
+      fontKilde?: FontKilde
     }>,
     rutenettUmulig?: boolean,
   ) => void
+  onTekstBlokk: (blokk: { bundleId: string; bundleNavn: string; inn: TekstBlokkInnstillinger; layout: BlokkLayout }) => void
+  // Set when a block on the canvas is opened again: the picker opens straight in the text
+  // tool with the block's settings, and closing it goes back to the canvas.
+  redigerBlokk?: { bundleId: string; inn: TekstBlokkInnstillinger }
   onClose: () => void
 }) {
-  const [view, setView] = useState<PickerView>({ type: 'kategorier' })
+  const [view, setView] = useState<PickerView>(() =>
+    redigerBlokk ? { type: 'tekst', bundleId: redigerBlokk.bundleId } : { type: 'kategorier' })
   const [search, setSearch] = useState('')
   // Standard PÅ (Maria, 2026-12-18): velgeren viser først det som passer i rammen. Raden
   // «Sist brukt» følger ikke filteret.
@@ -3588,14 +3804,19 @@ function MotivPicker({ biblioteket, onVelg, onVelgFlere, onClose }: {
           const fraKat = view.fraKat
           return (
             <TextVerktoy
+              // Mounted again once the font's motifs have loaded, so a block opened for
+              // editing starts in its own size and not in the first one known.
+              key={vms.length > 0 ? `${view.bundleId}:klar` : view.bundleId}
               bundleId={view.bundleId}
               bundleNavn={bundleNavn}
               fontMetrikk={bundlerMap.get(view.bundleId)?.data.fontMetrikk}
               vms={vms}
               biblioteket={biblioteket}
-              onLeggTil={items => onVelgFlere(items)}
-              onBack={() => setView(fraKat !== undefined ? { type: 'kategori', kat: fraKat } : { type: 'kategorier' })}
-              onEnkelttegn={() => setView({ type: 'tegn', bundleId: view.bundleId, fraKat, fraTekst: true })}
+              start={redigerBlokk?.bundleId === view.bundleId ? redigerBlokk.inn : undefined}
+              erstatter={!!redigerBlokk}
+              onLeggTil={onTekstBlokk}
+              onBack={redigerBlokk ? onClose : () => setView(fraKat !== undefined ? { type: 'kategori', kat: fraKat } : { type: 'kategorier' })}
+              onEnkelttegn={redigerBlokk ? undefined : () => setView({ type: 'tegn', bundleId: view.bundleId, fraKat, fraTekst: true })}
             />
           )
         })()}

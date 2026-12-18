@@ -21,6 +21,8 @@ import type { FontMetrikk } from './arranger/types'
 import { lesBxFiler, slaaInnBx, tommerForSizes, type BxFil, type BxParseSvar } from './arranger/bxMetrikk'
 import { SIZE_ABBREVS, SIZE_WORDS_ORDERED, parsePesPath } from './pesPath'
 import { beskrivTegn, sjekkOpplasting, type OpplastingSjekk } from './bundleSjekk'
+import { FontSjekkModal } from './FontSjekk'
+import type { Embroidery as ArrangerEmbroidery, EmbroideryBundle as ArrangerBundle } from './arranger/types'
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -2804,6 +2806,7 @@ export default function EmbroideryPage() {
   const [bundleSelectionMode, setBundleSelectionMode] = useState(false)
   const [selectedBundleIds, setSelectedBundleIds] = useState<Set<string>>(new Set())
   const [showMergeBundles, setShowMergeBundles] = useState(false)
+  const [showFontSjekk, setShowFontSjekk] = useState(false)
   const [katDropdownOpen, setKatDropdownOpen] = useState(false)
   const [sortDropdownOpen, setSortDropdownOpen] = useState(false)
   // importId: the upload the message is about, for «Angre importen» while it is shown.
@@ -3459,6 +3462,16 @@ export default function EmbroideryPage() {
           )}
 
 
+          {/* Fontsjekk: alle bundles med kategorien Font, gjennom tekstverktøyets egen kode */}
+          {!selectionMode && !bundleSelectionMode && (
+            <button
+              onClick={() => setShowFontSjekk(true)}
+              className="h-9 px-3 flex items-center gap-1.5 rounded-xl border text-sm transition-colors bg-white text-stone-500 border-stone-200 hover:border-stone-400 whitespace-nowrap"
+            >
+              Sjekk fonter
+            </button>
+          )}
+
           {/* Bilde til broderi — lenke til konverteringsside */}
           <a
             href="/dashboard/embroidery/bilde-til-broderi"
@@ -3619,6 +3632,14 @@ export default function EmbroideryPage() {
             Slå sammen bundles
           </button>
         </div>
+      )}
+
+      {showFontSjekk && (
+        <FontSjekkModal
+          biblioteket={items as unknown as ArrangerEmbroidery[]}
+          bundler={bundles as unknown as ArrangerBundle[]}
+          onClose={() => setShowFontSjekk(false)}
+        />
       )}
 
       {showMergeBundles && (() => {

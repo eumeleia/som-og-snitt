@@ -495,9 +495,38 @@ export function synkroniserSekvens(sekvens: SekvensElement[], ctx: SekvensKontek
 
   for (const pm of ctx.motiver) {
     const harElementer = ny.some(el => el.type === 'kjoring' && el.plassertMotivId === pm.id)
-    if (harElementer) continue
     const data = finnMotivData(ctx, pm)
     if (!data) continue
+    if (harElementer) {
+      // A text block keeps a letter's id when it changes size, so the letter can now point
+      // at a file with another number of colour runs: drop runs the file no longer has and
+      // add the missing ones right after the letter's last run, keeping its place.
+      const n = data.fargekjoringer.length
+      const egne = ny.filter((el): el is SekvensKjoring => el.type === 'kjoring' && el.plassertMotivId === pm.id)
+      const ugyldige = egne.filter(el => el.fargekjoringIndex >= n)
+      const har = new Set(egne.map(el => el.fargekjoringIndex))
+      const mangler: SekvensElement[] = []
+      for (let i = 0; i < n; i++) {
+        if (!har.has(i)) mangler.push({ id: uid(), type: 'kjoring', plassertMotivId: pm.id, fargekjoringIndex: i })
+      }
+      if (ugyldige.length === 0 && mangler.length === 0) continue
+      const fjern = new Set(ugyldige.map(el => el.id))
+      const sisteId = [...egne].reverse().find(el => !fjern.has(el.id))?.id
+      const ut: SekvensElement[] = []
+      let sattInn = false
+      for (const el of ny) {
+        if (fjern.has(el.id)) {
+          // Every old run was invalid: the new ones take the place of the first of them.
+          if (!sisteId && !sattInn) { ut.push(...mangler); sattInn = true }
+          continue
+        }
+        ut.push(el)
+        if (el.id === sisteId) ut.push(...mangler)
+      }
+      ny = ut
+      endret = true
+      continue
+    }
     const nye: SekvensElement[] = data.fargekjoringer.map((_, i) => ({
       id: uid(), type: 'kjoring', plassertMotivId: pm.id, fargekjoringIndex: i,
     }))
