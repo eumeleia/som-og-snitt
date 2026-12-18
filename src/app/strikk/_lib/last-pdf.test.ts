@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { LAST_PDF_KEY, parseLastPdf, pickStartProject, readLastPdf, startPath, writeLastPdf, type StoredProject } from './last-pdf'
+import { LAST_PDF_KEY, parseLastPdf, pickStartProject, readLastPdf, startNavigation, startPath, writeLastPdf, type StoredProject } from './last-pdf'
 
 function memory() {
   const items = new Map<string, string>()
@@ -74,5 +74,23 @@ describe('startPath', () => {
     expect(startPath({ ...base, phoneApp: false })).toBe('/dashboard')
     expect(startPath({ ...base, mode: 'sy' })).toBe('/dashboard')
     expect(startPath({ ...base, projectId: null })).toBe('/dashboard')
+  })
+})
+
+describe('startNavigation', () => {
+  const base = { signedIn: true, phoneApp: true, mode: 'strikk', projectId: 'p1', startDone: false }
+  it('pushes the PDF, so the start page lies behind it', () => {
+    expect(startNavigation(base)).toEqual({ path: '/strikk/prosjekt/p1?view=pdf', push: true })
+  })
+  it('replaces with Hjem and login', () => {
+    expect(startNavigation({ ...base, projectId: null })).toEqual({ path: '/dashboard', push: false })
+    expect(startNavigation({ ...base, phoneApp: false })).toEqual({ path: '/dashboard', push: false })
+    expect(startNavigation({ ...base, signedIn: false })).toEqual({ path: '/login', push: false })
+  })
+  it('back on the start page later in the session goes to Hjem, never the PDF again', () => {
+    expect(startNavigation({ ...base, startDone: true })).toEqual({ path: '/dashboard', push: false })
+  })
+  it('back on the start page when signed out since goes to login', () => {
+    expect(startNavigation({ ...base, startDone: true, signedIn: false })).toEqual({ path: '/login', push: false })
   })
 })

@@ -9,7 +9,7 @@ import { useRouter } from 'next/navigation'
 import { supabase } from '@/lib/supabase'
 import { moveToTrash } from '@/lib/soppelkurv-client'
 import { addWish, removeWish } from '@/app/strikk/_components/RecipeFolders'
-import { useHistoryVisning } from '../_shared/useHistoryVisning'
+import { gjenopprettVisning, lesVisning, useHistoryVisning, type DetaljVisning } from '../_shared/useHistoryVisning'
 import { deepClone } from '@/lib/deep-clone'
 import { describeError, type ErrorDetails } from '@/lib/error-details'
 import { ErrorDetailsView } from '@/components/ErrorDetailsView'
@@ -1512,9 +1512,11 @@ function SyWishToggle({ recipeId, name }: { recipeId: string; name: string }) {
   )
 }
 
-function RecipeDetail({ recipe, onBack, onSaved, onDelete }: {
+function RecipeDetail({ recipe, onBack, onSaved, onDelete, onPdfOpened }: {
   recipe: Recipe
   onBack: () => void
+  // The viewer is shown: the page gives it its own step in history.
+  onPdfOpened: (pdfId: string) => void
   onSaved: () => void
   onDelete?: () => void
 }) {
@@ -1571,8 +1573,9 @@ function RecipeDetail({ recipe, onBack, onSaved, onDelete }: {
     setTimeout(() => setToast(''), 3500)
   }
 
-  async function openPdfViewer(pdf: RoPdfItem) {
+  async function openPdfViewer(pdf: RoPdfItem, steg = true) {
     setShowPdfViewer(pdf)
+    if (steg) onPdfOpened(pdf.id)
     setRoAnnotations([])
     try {
       const { data: rows } = await supabase
@@ -1641,6 +1644,28 @@ function RecipeDetail({ recipe, onBack, onSaved, onDelete }: {
     }
     onBack()
   }
+
+  // Lukkes visningen uten egen Tilbake-knapp (sveip, nettleserens tilbake, en annen side),
+  // lagres det som venter.
+  useEffect(() => () => {
+    const data = pendingRef.current
+    if (JSON.stringify(data) !== savedJson.current) void doSave(data)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Tilbake/fram i historikken: av-steget lukker leseren, et fram-steg åpner den igjen.
+  useEffect(() => {
+    function onPop() {
+      const v = lesVisning<DetaljVisning>('recipe')
+      if (v?.v !== 'pdf' || v.id !== recipeIdRef.current) { setShowPdfViewer(null); return }
+      const pdf = pendingRef.current.pdfs.find(x => x.id === v.pdfId)
+      if (pdf) void openPdfViewer(pdf, false)
+      else window.history.back()
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // ── Images ─────────────────────────────────────────────────────────────────
 
@@ -2287,7 +2312,7 @@ function RecipeDetail({ recipe, onBack, onSaved, onDelete }: {
         <RecipePdfViewerModal
           pdf={showPdfViewer}
           annotations={roAnnotations}
-          onClose={() => setShowPdfViewer(null)}
+          onClose={() => window.history.back()}
         />
       )}
     </div>
@@ -2296,7 +2321,7 @@ function RecipeDetail({ recipe, onBack, onSaved, onDelete }: {
 
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
-type RecipeVisning = { v: 'liste' } | { v: 'item'; id: string } | { v: 'ny' }
+type RecipeVisning = DetaljVisning
 
 export default function RecipesPage() {
   const [recipes, setRecipes]               = useState<Recipe[]>([])
@@ -2356,13 +2381,16 @@ export default function RecipesPage() {
     useSensor(TouchSensor, { activationConstraint: { delay: 300, tolerance: 5 } }),
   )
 
+  const gjenopprettRef = useRef<(liste: Recipe[]) => void>(() => {})
   const load = useCallback(async () => {
     setLoading(true)
     try {
       const { data, error } = await supabase
         .from('recipes').select('*').is('slettet_tid', null).order('created_at', { ascending: false })
       if (error) throw error
-      setRecipes((data as Recipe[]) || [])
+      const liste = (data as Recipe[]) || []
+      setRecipes(liste)
+      gjenopprettRef.current(liste)
     } catch (err) {
       console.error('Load error:', err)
     } finally {
@@ -2370,18 +2398,22 @@ export default function RecipesPage() {
     }
   }, [])
 
-  const { push: pushVisning, replace: replaceVisning, closeToBase } = useHistoryVisning<RecipeVisning>(
+  const { push: pushVisning, replace: replaceVisning, closeToBase, hentGjenopprettet } = useHistoryVisning<RecipeVisning>(
     'recipe', { v: 'liste' },
-    visning => {
+    (visning, forrige) => {
+      // PDF-leseren i en oppskrift åpnes og lukkes av RecipeDetail selv.
+      if (visning.v === 'pdf') return
       if (visning.v === 'liste') { setShowDetail(false); setCurrentRecipe(null); setShowNewModal(false); load() }
       else if (visning.v === 'ny') { setShowNewModal(true); setShowDetail(false) }
       else {
+        if (forrige.v === 'pdf' && forrige.id === visning.id) return
         const funnet = recipes.find(r => r.id === visning.id)
         setCurrentRecipe(funnet ?? null)
         setShowDetail(!!funnet)
         setShowNewModal(false)
       }
     },
+    { gjenopprett: true },
   )
 
   useEffect(() => { load() }, [load])
@@ -2398,8 +2430,25 @@ export default function RecipesPage() {
     sessionStorage.removeItem('openRecipeId')
     setCurrentRecipe(r)
     setShowDetail(true)
-    pushVisning({ v: 'item', id: r.id })
-  }, [recipes, pushVisning])
+    // Erstatter listesteget, så Tilbake går til siden jeg kom fra.
+    replaceVisning({ v: 'item', id: r.id })
+  }, [recipes, replaceVisning])
+
+  // Tilbake til siden med sveip/Tilbake: det som var åpent, når lista er lastet (load kaller
+  // denne etter første henting).
+  useEffect(() => {
+    gjenopprettRef.current = liste => {
+      const lagret = hentGjenopprettet()
+      if (!lagret) return
+      const harOverlevering = !!(sessionStorage.getItem('openRecipeId'))
+      const id = gjenopprettVisning(lagret, x => liste.some(r => r.id === x), harOverlevering)
+      const r = id ? liste.find(x => x.id === id) : undefined
+      if (r) {
+        setCurrentRecipe(r)
+        setShowDetail(true)
+      } else if (!harOverlevering) replaceVisning({ v: 'liste' })
+    }
+  })
 
   async function createRecipe(data: RecipeData) {
     const existingOrders = recipes.map(r => r.data.sortOrder).filter((o): o is number => o !== undefined)
@@ -2496,6 +2545,7 @@ export default function RecipesPage() {
           onBack={handleBack}
           onSaved={load}
           onDelete={() => setDeleteId(currentRecipe.id)}
+          onPdfOpened={pdfId => pushVisning({ v: 'pdf', id: currentRecipe.id, pdfId, over: 'item' })}
         />
         {deleteId && (
           <DeleteDialog

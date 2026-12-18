@@ -29,6 +29,7 @@ import AssignedYarnStash from './AssignedYarnStash'
 import CompleteProjectModal from './CompleteProjectModal'
 import { PinToMenuButton, usePinState } from '@/components/PinToMenuButton'
 import { signedIn } from '@/lib/signed-in'
+import { goBackInApp } from '@/lib/in-app-history'
 import { idbStore, hasIndexedDb, updateStoredPdf, type ProjectBundle } from '../_lib/offline'
 import { readLocalPosition, withLocalPosition, writeLocalPosition } from '../_lib/local-position'
 import { writeLastPdf } from '../_lib/last-pdf'
@@ -226,6 +227,12 @@ type PdfState =
   | { kind: 'auth-expired' }
   | { kind: 'missing'; text: string }
 
+// Marks in history.state: the PDF entry was pushed over the project folder, or the folder
+// entry over the PDF («Til prosjektet»). Then back is one step in history.
+const PDF_OVER_INFO = 'strikkPdfOverMappe'
+const INFO_OVER_PDF = 'strikkMappeOverPdf'
+const historyMark = (key: string) => (window.history.state as Record<string, unknown> | null)?.[key] === true
+
 // Fields of an open PdfView that the database's answer may replace, when none is changed here.
 const PDF_FIELDS: (keyof Project)[] = ['strokes', 'counters', 'counter_notes', 'counter_tables', 'current_page']
 
@@ -247,7 +254,29 @@ export default function ProjectView({ id }: { id: string }) {
     // The address can only be read after the first render.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (new URLSearchParams(window.location.search).get('view') === 'pdf') setView('pdf')
+    // Back and the swipe move between the folder and the PDF without loading the project again.
+    const onPop = () => setView(new URLSearchParams(window.location.search).get('view') === 'pdf' ? 'pdf' : 'info')
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
   }, [])
+
+  function openPdfFromInfo() {
+    window.history.pushState({ [PDF_OVER_INFO]: true }, '', `${window.location.pathname}?view=pdf`)
+    setView('pdf')
+  }
+  function backFromPdf() {
+    if (historyMark(PDF_OVER_INFO)) window.history.back()
+    else goBackInApp(router, '/dashboard')
+  }
+  function toProjectFromPdf() {
+    if (historyMark(PDF_OVER_INFO)) { window.history.back(); return }
+    window.history.pushState({ [INFO_OVER_PDF]: true }, '', window.location.pathname)
+    setView('info')
+  }
+  function backFromInfo() {
+    if (historyMark(INFO_OVER_PDF)) window.history.back()
+    else goBackInApp(router, '/strikk/prosjekter')
+  }
   const [error, setError] = useState('')
   // Shown from the copy on this device, because the network failed or is missing.
   const [offline, setOffline] = useState(false)
@@ -427,7 +456,8 @@ export default function ProjectView({ id }: { id: string }) {
           onSaved={savedHere}
           onSaveYarnLines={saveYarnLines}
           onYarnUpdated={(yarnId, patch) => setYarns(ys => ys.map(y => (y.id === yarnId ? { ...y, ...patch } : y)))}
-          onOpenPdf={() => setView('pdf')}
+          onOpenPdf={openPdfFromInfo}
+          onBack={backFromInfo}
           onDelete={deleteProject}
         />
       ) : (
@@ -438,7 +468,8 @@ export default function ProjectView({ id }: { id: string }) {
           sizeLabels={extraction?.sizes.map(s => s.label) ?? []}
           dbRevision={dbRevision}
           onSaved={savedHere}
-          onBack={() => setView('info')}
+          onBack={backFromPdf}
+          onToProject={toProjectFromPdf}
         />
       )}
     </div>
@@ -456,11 +487,20 @@ function Centered({ children }: { children: React.ReactNode }) {
 const inputCls = 'w-full px-3 py-2 border border-stone-200 rounded-lg text-base bg-white focus:outline-none focus:ring-2 focus:ring-stone-300 transition'
 const labelCls = 'block text-xs font-semibold tracking-widest uppercase text-stone-400 mb-1.5'
 
+// Leaving the view while a field is active (back, the swipe) removes it without a blur, so
+// text not yet saved is saved when the view goes.
+function useCommitOnLeave(commit: () => void) {
+  const latest = useRef(commit)
+  useLayoutEffect(() => { latest.current = commit })
+  useEffect(() => () => latest.current(), [])
+}
+
 // Egen lokal tekst-state, så hvert tastetrykk ikke trigger en lagring: bare når feltet
 // mister fokus eller endrer seg fra utsiden (ny verdi lastet inn).
 function ColorInput({ value, onCommit }: { value: string; onCommit: (v: string) => void }) {
   const [text, setText] = useState(value)
   useEffect(() => setText(value), [value])
+  useCommitOnLeave(() => { if (text !== value) onCommit(text) })
   return (
     <input className={inputCls} placeholder="Farge" value={text}
       onChange={e => setText(e.target.value)}
@@ -468,7 +508,7 @@ function ColorInput({ value, onCommit }: { value: string; onCommit: (v: string) 
   )
 }
 
-function InfoView({ project, recipe, extraction, yarns, combos, swatches, yarnLines, error, onSave, onSaved, onSaveYarnLines, onYarnUpdated, onOpenPdf, onDelete }: {
+function InfoView({ project, recipe, extraction, yarns, combos, swatches, yarnLines, error, onSave, onSaved, onSaveYarnLines, onYarnUpdated, onOpenPdf, onBack, onDelete }: {
   project: Project
   recipe: RecipeInfo | null
   extraction: ExtractionData | null
@@ -483,6 +523,7 @@ function InfoView({ project, recipe, extraction, yarns, combos, swatches, yarnLi
   onSaveYarnLines: (lines: YarnLine[]) => void
   onYarnUpdated: (yarnId: string, patch: { favorite?: boolean | null; price_per_skein?: number | null }) => void
   onOpenPdf: () => void
+  onBack: () => void
   onDelete: () => void
 }) {
   const [name, setName] = useState(project.name)
@@ -497,6 +538,13 @@ function InfoView({ project, recipe, extraction, yarns, combos, swatches, yarnLi
   useEffect(() => setNeedles(project.needles ?? ''), [project.needles])
   useEffect(() => setNotes(project.notes ?? ''), [project.notes])
   useEffect(() => setSizeLabel(project.size_label ?? ''), [project.size_label])
+  const sizeIsText = !(extraction && extraction.sizes.length > 0)
+  useCommitOnLeave(() => {
+    if (name.trim() && name !== project.name) onSave({ name }, { name })
+    if (sizeIsText && sizeLabel !== (project.size_label ?? '')) onSave({ size_label: sizeLabel }, { size_label: sizeLabel || null })
+    if (needles !== (project.needles ?? '')) onSave({ needles }, { needles: needles || null })
+    if (notes !== (project.notes ?? '')) onSave({ notes }, { notes: notes || null })
+  })
 
   function setYarnId(position: number, yarnId: string | null) {
     onSaveYarnLines(yarnLines.map(l => (l.position === position ? { ...l, yarn_id: yarnId } : l)))
@@ -535,12 +583,12 @@ function InfoView({ project, recipe, extraction, yarns, combos, swatches, yarnLi
   return (
     <div className="max-w-xl mx-auto px-4 py-4 pb-24">
       <div className="flex items-center justify-between gap-2 mb-4">
-        <Link href="/strikk/prosjekter" aria-label="Tilbake til prosjektene"
+        <button type="button" onClick={onBack} aria-label="Tilbake"
           className="w-10 h-10 flex items-center justify-center rounded-full border border-stone-300 bg-white text-stone-700">
           <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
             <path d="M15 19l-7-7 7-7" />
           </svg>
-        </Link>
+        </button>
         <div className="flex items-start gap-2">
           <PinToMenuButton kind="strikk" projectId={project.id}
             className="h-10 px-3 rounded-xl border border-stone-300 bg-white text-stone-700 text-sm font-medium disabled:opacity-50" />
@@ -730,7 +778,7 @@ async function readSizeMarks(doc: PDFDocumentProxy, labels: string[], k: number,
   return findSizeMarks(pages, labels, k, measure)
 }
 
-function PdfView({ projectId, project, recipe, sizeLabels, dbRevision, onSaved, onBack }: {
+function PdfView({ projectId, project, recipe, sizeLabels, dbRevision, onSaved, onBack, onToProject }: {
   projectId: string
   project: Project
   recipe: { title: string | null; drive_file_id: string; file_name: string } | null
@@ -741,6 +789,7 @@ function PdfView({ projectId, project, recipe, sizeLabels, dbRevision, onSaved, 
   // What this view saved on its own (position, «Gjeldende side»), so reopening it starts right.
   onSaved: (patch: Partial<Project>) => void
   onBack: () => void
+  onToProject: () => void
 }) {
   const [pdf, setPdf] = useState<PdfState>(() => (
     recipe?.drive_file_id ? { kind: 'idle' } : { kind: 'error', text: 'Prosjektet har ingen oppskrift.' }
@@ -1046,7 +1095,7 @@ function PdfView({ projectId, project, recipe, sizeLabels, dbRevision, onSaved, 
             barHidden ? '-translate-y-full pointer-events-none' : 'pointer-events-auto'
           }`}
           style={{ height: BAR_HEIGHT, paddingTop: `calc(env(safe-area-inset-top) + ${BAR_TOP}px)` }}>
-          <button onClick={onBack} aria-label="Tilbake til prosjektet"
+          <button onClick={onBack} aria-label="Tilbake"
             className="shrink-0 w-11 h-11 rounded-full flex items-center justify-center shadow-md border bg-white/95 border-stone-300 text-stone-700">
             <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
               <path d="M15 19l-7-7 7-7" />
@@ -1085,6 +1134,7 @@ function PdfView({ projectId, project, recipe, sizeLabels, dbRevision, onSaved, 
                     sizeMarksOn={sizeMarksOn}
                     onToggleSize={toggleSizeMarks}
                     onSheet={() => { setToolMenuOpen(false); setMenuOpen(true) }}
+                    onToProject={() => { setToolMenuOpen(false); onToProject() }}
                     onClose={() => setToolMenuOpen(false)}
                   />
                 </div>
@@ -1402,7 +1452,7 @@ const TOOLS: Tool[] = ['marker', 'pen', 'eraser']
 
 // The hamburger's panel, right under the top bar: everything that used to float over the
 // recipe. Undo and the size switch keep it open, so they can be tapped again.
-function ToolMenu({ tool, undoCount, onUndo, onPick, onCalc, sizeLabel, sizeMarksOn, onToggleSize, onSheet, onClose }: {
+function ToolMenu({ tool, undoCount, onUndo, onPick, onCalc, sizeLabel, sizeMarksOn, onToggleSize, onSheet, onToProject, onClose }: {
   tool: Tool | null
   undoCount: number
   onUndo: () => void
@@ -1413,6 +1463,7 @@ function ToolMenu({ tool, undoCount, onUndo, onPick, onCalc, sizeLabel, sizeMark
   sizeMarksOn: boolean
   onToggleSize: () => void
   onSheet: () => void
+  onToProject: () => void
   onClose: () => void
 }) {
   useEffect(() => {
@@ -1460,6 +1511,11 @@ function ToolMenu({ tool, undoCount, onUndo, onPick, onCalc, sizeLabel, sizeMark
       <button onClick={onSheet} className={`${row} border-t border-stone-200`}>
         <IconPin />
         <span className="flex-1">Gjeldende side og innstillinger</span>
+      </button>
+
+      <button onClick={onToProject} className={`${row} border-t border-stone-200`}>
+        <IconFolder />
+        <span className="flex-1">Til prosjektet</span>
       </button>
     </div>
   )
@@ -1583,4 +1639,7 @@ function IconPin() {
 }
 function IconMenu() {
   return <svg {...iconProps}><path d="M4 7h16" /><path d="M4 12h16" /><path d="M4 17h16" /></svg>
+}
+function IconFolder() {
+  return <svg {...iconProps}><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>
 }

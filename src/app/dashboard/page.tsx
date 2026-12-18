@@ -33,6 +33,7 @@ interface LandingProject {
     size?: string
     recipeId?: string
     recipeName?: string
+    pdfs?: { id: string; type?: string }[]
   }
 }
 
@@ -44,6 +45,8 @@ interface Card {
   details: string | null
   recipe: { name: string; open: () => void } | null
   open: () => void
+  // Sewing: the top card gets «Fortsett» (the recipe PDF, when there is one) and «Prosjekt».
+  sy?: { openPdf: (() => void) | null; openProject: () => void }
   // Stored on this device and ready to open without a network.
   offline?: boolean
 }
@@ -103,6 +106,12 @@ export default function DashboardHomePage() {
     router.push('/dashboard/projects')
   }
 
+  // As «Fortsett» in the bottom bar: the projects page opens the project's recipe PDF.
+  function openSyPdf(id: string) {
+    sessionStorage.setItem('openProjectPdfId', id)
+    router.push('/dashboard/projects')
+  }
+
   function openSyRecipe(id: string) {
     sessionStorage.setItem('openRecipeId', id)
     router.push('/dashboard/recipes')
@@ -128,6 +137,10 @@ export default function DashboardHomePage() {
     details: [p.data.recipientName && `Til ${p.data.recipientName}`, p.data.size].filter(Boolean).join(' · ') || null,
     recipe: p.data.recipeId ? { name: p.data.recipeName || 'Oppskrift', open: () => openSyRecipe(p.data.recipeId!) } : null,
     open: () => openSyProject(p.id),
+    sy: {
+      openPdf: (p.data.pdfs ?? []).some(x => (x.type ?? 'Annet') === 'Oppskrift') ? () => openSyPdf(p.id) : null,
+      openProject: () => openSyProject(p.id),
+    },
   }))
 
   return (
@@ -209,11 +222,19 @@ function Column({ mode, title, icon, allHref, emptyText, cards, links }: {
                 {first.recipe.name} ↗
               </button>
             )}
-            <div>
-              <button onClick={first.open}
-                className="mt-2 lg:mt-3 inline-flex items-center gap-2 px-4 lg:px-5 py-2 lg:py-2.5 bg-[#C9A57A] text-white text-sm font-medium rounded-xl hover:bg-[#b8946a] transition-colors">
-                Fortsett <NavIcon name="chevronRight" className="w-4 h-4" />
-              </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {(!first.sy || first.sy.openPdf) && (
+                <button onClick={first.sy?.openPdf ?? first.open}
+                  className="mt-2 lg:mt-3 inline-flex items-center gap-2 px-4 lg:px-5 py-2 lg:py-2.5 bg-[#C9A57A] text-white text-sm font-medium rounded-xl hover:bg-[#b8946a] transition-colors">
+                  Fortsett <NavIcon name="chevronRight" className="w-4 h-4" />
+                </button>
+              )}
+              {first.sy && (
+                <button onClick={first.sy.openProject}
+                  className="mt-2 lg:mt-3 inline-flex items-center px-4 lg:px-5 py-2 lg:py-2.5 border border-stone-300 bg-white/90 text-stone-700 text-sm font-medium rounded-xl hover:bg-stone-50 transition-colors">
+                  Prosjekt
+                </button>
+              )}
             </div>
           </div>
         </div>

@@ -13,7 +13,7 @@ import { DriveAuthExpiredError, downloadPdf } from '../_lib/drive'
 import type { Project } from '../_lib/projects'
 import PdfViewer, { openPdf, type PageSize } from './PdfViewer'
 import DriveExpired from './DriveExpired'
-import { hasAppPageBehind } from '@/lib/in-app-history'
+import { goBackInApp } from '@/lib/in-app-history'
 
 type Status =
   | { kind: 'loading'; text: string }
@@ -177,7 +177,7 @@ export default function RecipeViewer({ id }: { id: string }) {
           }}
         >
           <button
-            onClick={() => { if (hasAppPageBehind()) router.back(); else router.push('/strikk/oppskrifter') }}
+            onClick={() => goBackInApp(router, '/strikk/oppskrifter')}
             aria-label="Tilbake"
             className="pointer-events-auto absolute left-3 h-11 w-11 rounded-full bg-white/95 border border-stone-300 shadow-md flex items-center justify-center text-stone-700"
             style={{ top: 'calc(env(safe-area-inset-top) + 12px)' }}

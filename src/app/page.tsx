@@ -5,7 +5,8 @@ import { useRouter } from 'next/navigation'
 import { signedIn } from '@/lib/signed-in'
 import { currentMode } from '@/lib/mode'
 import { hasIndexedDb, idbStore, offlineReady } from '@/app/strikk/_lib/offline'
-import { pickStartProject, readLastPdf, startPath } from '@/app/strikk/_lib/last-pdf'
+import { pickStartProject, readLastPdf, START_DONE_KEY, startNavigation } from '@/app/strikk/_lib/last-pdf'
+import { markInApp } from '@/lib/in-app-history'
 
 // Reached only when the app is opened (start_url). The home-screen app on a phone, in
 // knitting mode, opens the PDF last read on this device instead of Hjem.
@@ -25,15 +26,25 @@ async function startProject(): Promise<string | null> {
   return Promise.race([pick, timeout]).catch(() => null)
 }
 
+function readStartDone(): boolean {
+  try { return sessionStorage.getItem(START_DONE_KEY) === '1' } catch { return false }
+}
+
 export default function Home() {
   const router = useRouter()
 
   useEffect(() => {
     void (async () => {
       const ok = await signedIn()
-      const phoneApp = ok && isPhoneApp() && currentMode() === 'strikk'
+      const startDone = readStartDone()
+      const phoneApp = ok && !startDone && isPhoneApp() && currentMode() === 'strikk'
       const projectId = phoneApp ? await startProject() : null
-      router.replace(startPath({ signedIn: ok, phoneApp, mode: currentMode(), projectId }))
+      const next = startNavigation({ signedIn: ok, phoneApp, mode: currentMode(), projectId, startDone })
+      if (!next.push) { router.replace(next.path); return }
+      // The PDF's back button returns here only if the page counts as an app page.
+      markInApp()
+      try { sessionStorage.setItem(START_DONE_KEY, '1') } catch { /* back would open the PDF again */ }
+      router.push(next.path)
     })()
   }, [router])
 

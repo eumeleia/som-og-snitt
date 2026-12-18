@@ -8,7 +8,8 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import ReactMarkdown from 'react-markdown'
 import { supabase } from '@/lib/supabase'
 import { moveToTrash } from '@/lib/soppelkurv-client'
-import { useHistoryVisning } from '../_shared/useHistoryVisning'
+import { gjenopprettVisning, lesVisning, useHistoryVisning, type DetaljVisning } from '../_shared/useHistoryVisning'
+import { goBackInApp } from '@/lib/in-app-history'
 import { deepClone } from '@/lib/deep-clone'
 import { OPEN_SY_PROJECT_EVENT } from '@/lib/menu-pin'
 import { PinToMenuButton } from '@/components/PinToMenuButton'
@@ -1051,7 +1052,7 @@ interface PendingAnnotation {
 }
 
 function PdfViewerModal({
-  pdf, annotations, onAddAnnotation, onUpdateAnnotation, onDeleteAnnotation, onMoveAnnotation, onClose, initialPage,
+  pdf, annotations, onAddAnnotation, onUpdateAnnotation, onDeleteAnnotation, onMoveAnnotation, onClose, onLastPage, initialPage,
   bookmarkPage, onSetBookmark, onRemoveBookmark,
 }: {
   pdf: PdfItem
@@ -1060,7 +1061,9 @@ function PdfViewerModal({
   onUpdateAnnotation: (id: string, text: string) => void
   onDeleteAnnotation: (id: string) => void
   onMoveAnnotation: (id: string, x: number, y: number) => void
-  onClose: (lastPage: number) => void
+  onClose: () => void
+  // When the viewer goes, however it is closed (the button, back, the swipe).
+  onLastPage: (lastPage: number) => void
   initialPage?: number
   bookmarkPage?: number
   onSetBookmark: (page: number) => void
@@ -1091,6 +1094,12 @@ function PdfViewerModal({
   const pageContainerRefs = useRef<Record<number, HTMLDivElement | null>>({})
   const lastPageRef = useRef<number>(initialPage ?? 1)
   const scrolledToInitialRef = useRef(false)
+  const onLastPageRef = useRef(onLastPage)
+  useEffect(() => { onLastPageRef.current = onLastPage })
+  useEffect(() => {
+    const last = lastPageRef
+    return () => onLastPageRef.current(last.current)
+  }, [])
 
   const myAnnotations = annotations.filter(a => a.pdfId === pdf.id)
 
@@ -1254,7 +1263,7 @@ function PdfViewerModal({
       {/* Toolbar */}
       <div className="flex items-center gap-2 sm:gap-3 px-3 py-2 sm:px-4 sm:py-3 flex-shrink-0 border-b border-stone-700"
         style={{ backgroundColor: '#292524' }}>
-        <button onClick={() => onClose(lastPageRef.current)}
+        <button onClick={onClose}
           className="flex items-center gap-1.5 px-2.5 py-2 sm:px-3 sm:py-1.5 rounded-lg text-sm text-stone-300 hover:text-white hover:bg-stone-700 transition-colors flex-shrink-0 min-h-[44px] sm:min-h-0">
           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
@@ -1598,9 +1607,11 @@ function PdfViewerModal({
 
 // ── ProjectDetail ─────────────────────────────────────────────────────────────
 
-function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpenPdfId }: {
+function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpenPdfId, onPdfOpened }: {
   project: Project | null
   onBack: () => void
+  // The viewer is shown: the page gives it its own step in history.
+  onPdfOpened?: (pdfId: string) => void
   onSaved: () => void
   onDelete?: () => void
   onCopy?: () => void
@@ -1623,6 +1634,9 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
   const [showGalleryPicker, setShowGalleryPicker] = useState(false)
   const [showPdfViewer, setShowPdfViewer]         = useState<PdfItem | null>(null)
   const [arbeidskopiStatus, setArbeidskopiStatus] = useState('')
+  // PDF-er som hentes fra Drive akkurat nå (henterRef under husker også ferdige forsøk).
+  const pagaarRef = useRef<Set<string>>(new Set())
+  const [henterNaa, setHenterNaa] = useState<string[]>([])
   const [forrigeNotater, setForrigeNotater]       = useState<{ annotasjoner: PdfAnnotation[]; pdfs: PdfItem[] } | null>(null)
   // Trigger for bulk-hentingen under: økes bare når en NY Drive-PDF dukker opp
   // (handlePdfUpload), aldri av bulk-hentingens egne skriv til form.pdfs. Sto den
@@ -1746,21 +1760,58 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
   // ikke hente den selv (CORS), så en arbeidskopi hentes inn først. henterRef er
   // samme kø-vakt som brukes under, slik at dette ikke starter en ekstra henting
   // av en fil bulk-effekten allerede henter.
+  function startHenting(id: string) { pagaarRef.current.add(id); setHenterNaa([...pagaarRef.current]) }
+  function sluttHenting(id: string) { pagaarRef.current.delete(id); setHenterNaa([...pagaarRef.current]) }
+
+  function visViewer(pdf: PdfItem) {
+    setShowPdfViewer(pdf)
+    onPdfOpened?.(pdf.id)
+  }
+
+  // Vakten er pagaarRef, ikke henterRef: en henting som feilet i bulk-køen skal kunne
+  // prøves igjen herfra.
   async function openPdfViewer(pdf: PdfItem) {
-    if (pdf.storage !== 'drive' || !pdf.driveFileId) { setShowPdfViewer(pdf); return }
-    if (henterRef.current.has(pdf.id)) return
+    if (pdf.storage !== 'drive' || !pdf.driveFileId) { visViewer(pdf); return }
+    if (pagaarRef.current.has(pdf.id)) return
     henterRef.current.add(pdf.id)
+    startHenting(pdf.id)
     setArbeidskopiStatus(`Henter «${pdf.displayName?.trim() || pdf.name}» fra Drive…`)
     try {
       const oppdatert = await hentArbeidskopi(pdf)
       oppdaterPdf(pdf.id, { url: oppdatert.url, storage: oppdatert.storage })
-      setShowPdfViewer({ ...pdf, url: oppdatert.url, storage: oppdatert.storage })
+      visViewer({ ...pdf, url: oppdatert.url, storage: oppdatert.storage })
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Kunne ikke hente PDF fra Drive')
     } finally {
+      sluttHenting(pdf.id)
       setArbeidskopiStatus('')
     }
   }
+
+  // Tilbake/fram i historikken: av-steget lukker leseren, et fram-steg inn i PDF-en åpner
+  // den igjen når den ikke må hentes først.
+  useEffect(() => {
+    function onPop() {
+      const v = lesVisning<DetaljVisning>('proj')
+      if (v?.v !== 'pdf' || v.over !== 'item' || v.id !== projectIdRef.current) { setShowPdfViewer(null); return }
+      const pdf = pendingRef.current.pdfs.find(x => x.id === v.pdfId)
+      if (pdf && !(pdf.storage === 'drive' && pdf.driveFileId)) setShowPdfViewer(pdf)
+      else window.history.back()
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+
+  // Lukkes visningen uten egen Tilbake-knapp (sveip, nettleserens tilbake, en annen side),
+  // lagres det som venter. I en mikrooppgave, så PDF-leserens siste side (som ryddes etter
+  // denne) kommer med.
+  useEffect(() => () => {
+    queueMicrotask(() => {
+      const data = pendingRef.current
+      if (data.name.trim() && JSON.stringify(data) !== savedJson.current) void doSave(data, projectIdRef.current)
+    })
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   async function frigjorAlle() {
     const koe = pendingRef.current.pdfs.filter(p => p.storage === 'supabase' && p.driveFileId)
@@ -1814,12 +1865,15 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
         // henting nummer én rakk å fullføre.
         henterRef.current.add(koe[i].id)
         setArbeidskopiStatus(`Henter PDF ${i + 1} av ${koe.length} fra Drive…`)
+        startHenting(koe[i].id)
         try {
           const oppdatert = await hentArbeidskopi(koe[i])
           if (avbrutt) return
           oppdaterPdf(koe[i].id, { url: oppdatert.url, storage: oppdatert.storage })
         } catch (err) {
           if (!avbrutt) showToast(err instanceof Error ? err.message : 'Kunne ikke hente PDF fra Drive')
+        } finally {
+          sluttHenting(koe[i].id)
         }
       }
       if (!avbrutt) setArbeidskopiStatus('')
@@ -2093,6 +2147,11 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
   }
 
   function setPdfLastPage(pdfId: string, page: number) {
+    // Also at once: when the whole view closes, the update below never runs, but the save
+    // on closing reads pendingRef.
+    const cur = pendingRef.current
+    const now = withLastPage(cur.pdfLastPages, pdfId, page)
+    if (now !== cur.pdfLastPages) pendingRef.current = { ...cur, pdfLastPages: now }
     setForm(f => {
       const pdfLastPages = withLastPage(f.pdfLastPages, pdfId, page)
       if (pdfLastPages === f.pdfLastPages) return f
@@ -2303,6 +2362,20 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
       </header>
 
       <div className="max-w-2xl mx-auto px-4 sm:px-6 py-8 pb-24">
+
+        {oppskriftPdfs.length > 0 && (
+          <div className="space-y-2 mb-8">
+            {oppskriftPdfs.map(pdf => {
+              const henter = henterNaa.includes(pdf.id)
+              return (
+                <button key={pdf.id} type="button" onClick={() => void openPdfViewer(pdf)} disabled={henter}
+                  className="w-full flex items-center justify-center gap-2 px-5 py-3 bg-[#C9A57A] text-white font-medium rounded-xl hover:bg-[#b8946a] transition-colors disabled:opacity-60 disabled:cursor-wait">
+                  {henter ? 'Henter fra Drive…' : oppskriftPdfs.length > 1 ? (pdf.displayName?.trim() || pdf.name) : 'Instruksjoner'}
+                </button>
+              )
+            })}
+          </div>
+        )}
 
         {/* ── 1. Forsidebilde ── */}
         <SectionHeading first>Forsidebilde</SectionHeading>
@@ -2960,7 +3033,7 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
                             <>
                               {isViewable ? (
                                 <button
-                                  onClick={() => setShowPdfViewer(pdf)}
+                                  onClick={() => visViewer(pdf)}
                                   className="text-sm font-medium text-stone-700 hover:text-stone-900 hover:underline underline-offset-2 truncate text-left transition-colors"
                                 >
                                   {label}
@@ -3003,7 +3076,7 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
                           ) : isViewable ? (
                             <>
                               <button
-                                onClick={() => setShowPdfViewer(pdf)}
+                                onClick={() => visViewer(pdf)}
                                 className="text-xs text-sky-500 hover:underline">
                                 Åpne i viewer
                               </button>
@@ -3173,10 +3246,8 @@ function ProjectDetail({ project, onBack, onSaved, onDelete, onCopy, initialOpen
           bookmarkPage={form.pdfBookmarks?.[showPdfViewer.id]}
           onSetBookmark={page => setPdfBookmark(showPdfViewer!.id, page)}
           onRemoveBookmark={() => removePdfBookmark(showPdfViewer!.id)}
-          onClose={page => {
-            setPdfLastPage(showPdfViewer!.id, page)
-            setShowPdfViewer(null)
-          }}
+          onLastPage={page => setPdfLastPage(showPdfViewer.id, page)}
+          onClose={() => { if (onPdfOpened) window.history.back(); else setShowPdfViewer(null) }}
         />
       )}
 
@@ -3223,7 +3294,7 @@ function DeleteDialog({ onConfirm, onCancel }: { onConfirm: () => void; onCancel
 
 // ── Main Page ─────────────────────────────────────────────────────────────────
 
-type ProjectVisning = { v: 'liste' } | { v: 'item'; id: string } | { v: 'ny' }
+type ProjectVisning = DetaljVisning
 
 function statusFraSok(value: string | null): Status | null {
   return value === 'Aktiv' || value === 'Planlagt' || value === 'Fullført' ? value : null
@@ -3277,9 +3348,11 @@ function ProjectsPageInner() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams])
 
+  // Native replaceState, not router.replace: a navigation writes the entry without the page's
+  // own history state, and back to it would then show nothing.
   function setStatusFilter(s: Status) {
     setStatusFilterState(s)
-    router.replace(`${pathname}?status=${encodeURIComponent(s)}`)
+    window.history.replaceState({ proj: lesVisning<ProjectVisning>('proj') ?? { v: 'liste' } }, '', `${pathname}?status=${encodeURIComponent(s)}`)
   }
 
   useEffect(() => {
@@ -3309,13 +3382,16 @@ function ProjectsPageInner() {
     useSensor(TouchSensor, { activationConstraint: { delay: 300, tolerance: 5 } }),
   )
 
+  const gjenopprettRef = useRef<(liste: Project[]) => void>(() => {})
   const load = useCallback(async () => {
     setLoading(true)
     try {
       const { data, error } = await supabase
         .from('projects').select('*').is('slettet_tid', null).order('created_at', { ascending: false })
       if (error) throw error
-      setProjects((data as Project[]) || [])
+      const liste = (data as Project[]) || []
+      setProjects(liste)
+      gjenopprettRef.current(liste)
     } catch (err) {
       console.error('Load error:', err)
     } finally {
@@ -3323,18 +3399,35 @@ function ProjectsPageInner() {
     }
   }, [])
 
-  const { push: pushVisning, replace: replaceVisning, closeToBase } = useHistoryVisning<ProjectVisning>(
+  const { push: pushVisning, replace: replaceVisning, closeToBase, hentGjenopprettet } = useHistoryVisning<ProjectVisning>(
     'proj', { v: 'liste' },
-    visning => {
-      if (visning.v === 'liste') { setShowDetail(false); setCurrentProject(null); setShowNewModal(false); load() }
+    (visning, forrige) => {
+      if (visning.v === 'pdf') {
+        // Fram inn i en PDF over lista: åpnes igjen når den ikke må hentes først. Over en
+        // prosjektmappe gjør ProjectDetail det selv.
+        if (visning.over !== 'liste') return
+        const p = projects.find(x => x.id === visning.id)
+        const pdf = p?.data.pdfs?.find(x => x.id === visning.pdfId)
+        if (p && pdf && !(pdf.storage === 'drive' && pdf.driveFileId)) openListPdfViewer(p, pdf, 'ingen')
+        else window.history.back()
+        return
+      }
+      if (listPdfViewerRef.current) { listPdfViewerRef.current = null; setListPdfViewer(null) }
+      if (visning.v === 'liste') {
+        setShowDetail(false); setCurrentProject(null); setShowNewModal(false)
+        // Å lukke en PDF over lista lar lista stå som den er.
+        if (forrige.v !== 'pdf') load()
+      }
       else if (visning.v === 'ny') { setShowNewModal(true); setShowDetail(false) }
       else {
+        if (forrige.v === 'pdf' && forrige.over === 'item' && forrige.id === visning.id) return
         const funnet = projects.find(p => p.id === visning.id)
         setCurrentProject(funnet ?? null)
         setShowDetail(!!funnet)
         setShowNewModal(false)
       }
     },
+    { gjenopprett: true },
   )
 
   useEffect(() => { load() }, [load])
@@ -3369,8 +3462,11 @@ function ProjectsPageInner() {
     setCurrentProject(p)
     setDetailKey(k => k + 1)
     setShowDetail(true)
-    pushVisning({ v: 'item', id: p.id })
-  }, [projects, pushVisning, openRequest])
+    // Fra en annen side erstatter mappa listesteget, så Tilbake går dit jeg kom fra. Mens
+    // siden allerede er åpen (festet prosjekt, Fortsett) legges den oppå.
+    if (openRequest > 0) pushVisning({ v: 'item', id: p.id })
+    else replaceVisning({ v: 'item', id: p.id })
+  }, [projects, pushVisning, replaceVisning, openRequest])
 
   // «Fortsett» in the bottom bar: the recipe PDF of a project, in the same viewer as the
   // card's «Oppskrift ↗», so closing it returns to the list.
@@ -3380,12 +3476,30 @@ function ProjectsPageInner() {
     const p = projects.find(x => x.id === pdfId)
     if (!p) return
     sessionStorage.removeItem('openProjectPdfId')
+    const steg = openRequest > 0 ? 'push' : 'replace'
     // The PDF may have been removed since the bottom bar looked: then the project itself.
-    if ((p.data.pdfs ?? []).some(x => (x.type ?? 'Annet') === 'Oppskrift')) void handleOpenRecipePdf(p)
-    else openEdit(p)
+    if ((p.data.pdfs ?? []).some(x => (x.type ?? 'Annet') === 'Oppskrift')) void handleOpenRecipePdf(p, steg)
+    else openEdit(p, steg)
     // handleOpenRecipePdf is redeclared each render; only a new request or list should run this.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projects, openRequest])
+
+  // Tilbake til siden med sveip/Tilbake: det som var åpent, når lista er lastet (load kaller
+  // denne etter første henting).
+  useEffect(() => {
+    gjenopprettRef.current = liste => {
+      const lagret = hentGjenopprettet()
+      if (!lagret) return
+      const harOverlevering = !!(sessionStorage.getItem('openProjectId') || sessionStorage.getItem('openProjectPdfId'))
+      const id = gjenopprettVisning(lagret, x => liste.some(p => p.id === x), harOverlevering)
+      const p = id ? liste.find(x => x.id === id) : undefined
+      if (p) {
+        setCurrentProject(p)
+        setDetailKey(k => k + 1)
+        setShowDetail(true)
+      } else if (!harOverlevering) replaceVisning({ v: 'liste' })
+    }
+  })
 
   async function deleteProject(id: string) {
     try { await moveToTrash('projects', id) } catch (err) { window.alert(err instanceof Error ? err.message : 'Klarte ikke slette'); return }
@@ -3439,21 +3553,26 @@ function ProjectsPageInner() {
     }
   }
 
-  function openEdit(p: Project) { setAutoOpenPdfId(null); setCurrentProject(p); setShowDetail(true); pushVisning({ v: 'item', id: p.id }) }
+  function openEdit(p: Project, steg: 'push' | 'replace' = 'push') {
+    setAutoOpenPdfId(null); setCurrentProject(p); setShowDetail(true)
+    if (steg === 'push') pushVisning({ v: 'item', id: p.id })
+    else replaceVisning({ v: 'item', id: p.id })
+  }
   function openNew()            { setShowNewModal(true); pushVisning({ v: 'ny' }) }
   const handleBack = closeToBase
 
-  function openListPdfViewer(p: Project, pdf: PdfItem) {
+  function openListPdfViewer(p: Project, pdf: PdfItem, steg: 'push' | 'replace' | 'ingen') {
     const viewer = { project: p, pdf }
     listPdfViewerRef.current = viewer
     setListPdfViewer(viewer)
     setListPdfAnnotations(p.data.pdfAnnotations ?? [])
     setListPdfBookmarks(p.data.pdfBookmarks ?? {})
+    const visning: ProjectVisning = { v: 'pdf', id: p.id, pdfId: pdf.id, over: 'liste' }
+    if (steg === 'push') pushVisning(visning)
+    else if (steg === 'replace') replaceVisning(visning)
   }
 
-  function saveListPdfLastPage(page: number) {
-    const v = listPdfViewerRef.current
-    if (!v) return
+  function saveListPdfLastPage(v: { project: Project; pdf: PdfItem }, page: number) {
     const pdfLastPages = withLastPage(v.project.data.pdfLastPages, v.pdf.id, page)
     if (pdfLastPages === v.project.data.pdfLastPages) return
     const newData = {
@@ -3481,7 +3600,7 @@ function ProjectsPageInner() {
   // returns the user to the list (same filter/tab). pdf.url points at Drive when
   // storage is 'drive' — the reader can't fetch that itself (CORS), so an
   // arbeidskopi is pulled into Supabase Storage first. See src/lib/arbeidskopi.ts.
-  async function handleOpenRecipePdf(p: Project) {
+  async function handleOpenRecipePdf(p: Project, steg: 'push' | 'replace' = 'push') {
     const pdf = (p.data.pdfs ?? []).find(x => (x.type ?? 'Annet') === 'Oppskrift')
     if (!pdf) return
     if (listPdfFetchingRef.current) return
@@ -3489,7 +3608,7 @@ function ProjectsPageInner() {
     void supabase.from('projects').update({ last_opened_at: new Date().toISOString() }).eq('id', p.id)
       .then(({ error }) => { if (error) console.error('[projects] last_opened_at', error) })
     if (pdf.storage !== 'drive' || !pdf.driveFileId) {
-      openListPdfViewer(p, pdf)
+      openListPdfViewer(p, pdf, steg)
       return
     }
     listPdfFetchingRef.current = true
@@ -3503,7 +3622,7 @@ function ProjectsPageInner() {
       if (error) throw error
       const updatedProject = { ...p, data: newData }
       setProjects(ps => ps.map(x => x.id === p.id ? updatedProject : x))
-      openListPdfViewer(updatedProject, { ...pdf, url: oppdatert.url, storage: oppdatert.storage })
+      openListPdfViewer(updatedProject, { ...pdf, url: oppdatert.url, storage: oppdatert.storage }, steg)
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Kunne ikke hente PDF fra Drive')
     } finally {
@@ -3582,6 +3701,9 @@ function ProjectsPageInner() {
           onDelete={currentProject ? () => setDeleteId(currentProject.id) : undefined}
           onCopy={currentProject ? () => copyProject(currentProject) : undefined}
           initialOpenPdfId={autoOpenPdfId ?? undefined}
+          onPdfOpened={currentProject
+            ? pdfId => pushVisning({ v: 'pdf', id: currentProject.id, pdfId, over: 'item' })
+            : undefined}
         />
         {deleteId && (
           <DeleteDialog
@@ -3816,11 +3938,8 @@ function ProjectsPageInner() {
             setListPdfBookmarks(next)
             saveListPdfData(listPdfAnnotations, next)
           }}
-          onClose={page => {
-            saveListPdfLastPage(page)
-            listPdfViewerRef.current = null
-            setListPdfViewer(null)
-          }}
+          onLastPage={page => saveListPdfLastPage(listPdfViewer, page)}
+          onClose={() => goBackInApp(router, '/dashboard')}
         />
       )}
 

@@ -53,3 +53,13 @@ export function startPath(o: { signedIn: boolean; phoneApp: boolean; mode: strin
   if (o.phoneApp && o.mode === 'strikk' && o.projectId) return `/strikk/prosjekt/${o.projectId}?view=pdf`
   return '/dashboard'
 }
+
+// Set when the start page has opened the PDF with push, so it lies behind the PDF. Back to
+// it later in the same session goes on to Hjem, never into the PDF again.
+export const START_DONE_KEY = 'som:startDone'
+
+export function startNavigation(o: { signedIn: boolean; phoneApp: boolean; mode: string; projectId: string | null; startDone: boolean }): { path: string; push: boolean } {
+  if (o.startDone) return { path: o.signedIn ? '/dashboard' : '/login', push: false }
+  const path = startPath(o)
+  return { path, push: path.startsWith('/strikk/prosjekt/') }
+}
