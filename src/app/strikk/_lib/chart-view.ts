@@ -1,20 +1,25 @@
 // Where the chart view puts the chart on screen: its own zoom and pan, the start fitted to
 // the width with the band a little below the middle, and the band kept at the same height
 // on screen after + and −. Pure, so it can be tested without a phone.
-import type { Edge } from './chart-rows'
 import type { FrameRect } from './charts'
-import { quadMap, type Quad } from './chart-quad'
+import { boundsOf, quadMap, rowHeight, uAtX, type Quad } from './chart-quad'
 
-// The part of the page shown: the frame and a margin, so the row numbers beside it show.
-export const MARGIN_X = 0.06
-export const MARGIN_Y = 0.025
+// The part of the page shown: the frame and a margin of about one row above and below and
+// two rows on each side, so the row numbers right beside the chart show.
+export const MARGIN_ROWS_Y = 1
+export const MARGIN_ROWS_X = 2
 // Where the band sits when the view opens, as a share of the height from the top.
 export const BAND_AT = 0.6
 export const MAX_SCALE = 8
 
-export function chartRegion(frame: FrameRect): FrameRect {
-  const x0 = Math.max(0, frame.x - MARGIN_X), x1 = Math.min(1, frame.x + frame.w + MARGIN_X)
-  const y0 = Math.max(0, frame.y - MARGIN_Y), y1 = Math.min(1, frame.y + frame.h + MARGIN_Y)
+export function chartRegion(quad: Quad, rows: number, page: { width: number; height: number }): FrameRect {
+  const f = boundsOf(quad)
+  const row = rowHeight(quad, rows)
+  const my = row * MARGIN_ROWS_Y
+  // The same length on the page across: a fraction of the height is height/width as much of the width.
+  const mx = row * MARGIN_ROWS_X * (page.height / page.width)
+  const x0 = Math.max(0, f.x - mx), x1 = Math.min(1, f.x + f.w + mx)
+  const y0 = Math.max(0, f.y - my), y1 = Math.min(1, f.y + f.h + my)
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
 }
 
@@ -37,10 +42,16 @@ export function rowMiddle(quad: Quad, rows: number, row: number, u: number, regi
   return ((y - region.y) / region.h) * l.ch
 }
 
-// Where along the row the band is held still on screen: the edge the row starts at when the
-// chart is wider than the screen (the view goes there), else the middle.
-export function holdAt(edge: Edge, l: Layout, scale: number): number {
-  return l.cw * scale > l.vw + 0.5 ? (edge === 'right' ? 1 : 0) : 0.5
+const wide = (l: Layout, scale: number) => l.cw * scale > l.vw + 0.5
+
+// Where along row k the band is held still on screen. In the round, when the chart is wider
+// than the screen, the right edge every row starts at (the view goes there), else the
+// middle. Back and forth the view stays where it is, so the point of the row in the middle
+// of the screen: there the band stays at its height also on a slanted frame.
+export function holdAt(flat: boolean, l: Layout, v: View, quad: Quad, rows: number, row: number, region: FrameRect): number {
+  if (!flat) return wide(l, v.scale) ? 1 : 0.5
+  const x = region.x + ((l.vw / 2 - v.tx) / v.scale / l.cw) * region.w
+  return uAtX(quad, 1 - (row - 0.5) / rows, x)
 }
 
 const minScale = (l: Layout) => Math.min(1, l.vh / l.ch) * 0.9
@@ -73,13 +84,13 @@ export function panBy(v: View, dx: number, dy: number, l: Layout): View {
   return clampView({ ...v, tx: v.tx + dx, ty: v.ty + dy }, l)
 }
 
-// After + or −: the zoom stays, the chart moves so the new band is where the old one was
-// on screen, and when the chart is wider than the screen the view goes to the edge the row
-// starts at.
-export function viewAfterStep(v: View, l: Layout, fromY: number, toY: number, edge: Edge): View {
+// After + or −: the zoom stays and the chart moves so the new band is where the old one was
+// on screen. In the round, when the chart is wider than the screen, the view goes to the
+// right edge the row starts at. Back and forth the next row starts where the last one
+// ended, so the view does not move sideways.
+export function viewAfterStep(v: View, l: Layout, fromY: number, toY: number, flat: boolean): View {
   const ty = v.ty + (fromY - toY) * v.scale
-  const wide = l.cw * v.scale > l.vw + 0.5
-  const tx = !wide ? v.tx : edge === 'right' ? l.vw - l.cw * v.scale : 0
+  const tx = !flat && wide(l, v.scale) ? l.vw - l.cw * v.scale : v.tx
   return clampView({ scale: v.scale, tx, ty }, l)
 }
 

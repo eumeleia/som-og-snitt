@@ -1,15 +1,18 @@
 'use client'
 
-// The charts on one PDF page: the frame, the band for the row being knitted and a label.
+// The charts on one PDF page: the frame, the chart darkened but for the row being knitted,
+// and a label.
 // While a frame is being marked: the frame with its row lines and corner handles.
 import { memo } from 'react'
 import type { ChartPosition } from '../_lib/chart-rows'
 import type { FrameRect } from '../_lib/charts'
-import { belowQuad, pointsAttr, rowLines, rowQuad, type Quad } from '../_lib/chart-quad'
+import { aboveQuad, belowQuad, pathAttr, pointsAttr, rowLines, type Quad } from '../_lib/chart-quad'
 
 const VB = 1000
 // Teal, which neither a marker colour nor the size mark (violet) is.
 export const CHART_COLOR = '#0E7490'
+// How dark everything but the row being knitted is: black at this opacity.
+export const DIM_OPACITY = 0.35
 // Corner handle on screen, CSS px at 100 % zoom.
 const HANDLE_PX = 26
 
@@ -45,18 +48,18 @@ function ChartLayer({ aspect, items, edit, onTap }: Props) {
     <div data-chart-layer className="absolute inset-0 pointer-events-none">
       <svg viewBox={`0 0 ${VB} ${VB * aspect}`} className="absolute inset-0 w-full h-full">
         {items.map(({ id, quad, rows, pos }) => {
-          const done = pos?.kind === 'done'
-          const row = pos?.kind === 'row' ? pos.row : null
-          const knitted = done ? quad : row !== null ? belowQuad(quad, rows, row) : null
-          const band = row !== null ? rowQuad(quad, rows, row) : null
+          // Only within the frame, so the text around it reads as before. No line is drawn
+          // then: the frame's would lie along the ends of the row.
+          const dark = pos?.kind === 'done' ? [quad]
+            : pos?.kind === 'row' ? [aboveQuad(quad, rows, pos.row), belowQuad(quad, rows, pos.row)].filter(q => q !== null)
+            : null
           return (
             <g key={id} data-chart={id}>
-              {knitted && <polygon data-chart-knitted points={pts(knitted)} fill="#FFFFFF" fillOpacity={0.6} />}
-              <polygon points={pts(quad)} fill="none"
-                stroke={CHART_COLOR} strokeWidth={1.5} strokeOpacity={0.7} strokeDasharray={pos ? undefined : '6 4'} />
-              {band && (
-                <polygon data-chart-band points={pts(band)} strokeLinejoin="round"
-                  fill={CHART_COLOR} fillOpacity={0.1} stroke={CHART_COLOR} strokeWidth={3} />
+              {dark ? (
+                dark.length > 0 && <path data-chart-dim d={pathAttr(dark, X, Y)} fill="#000000" fillOpacity={DIM_OPACITY} />
+              ) : (
+                <polygon points={pts(quad)} fill="none"
+                  stroke={CHART_COLOR} strokeWidth={1.5} strokeOpacity={0.7} strokeDasharray={pos ? undefined : '6 4'} />
               )}
             </g>
           )

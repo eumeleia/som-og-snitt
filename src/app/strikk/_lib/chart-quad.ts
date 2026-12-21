@@ -61,6 +61,32 @@ export function belowQuad(q: Quad, rows: number, row: number): Quad | null {
   return row > 1 ? strip(q, 1 - (row - 1) / rows, 1) : null
 }
 
+// The rows above row k (not knitted yet); for the top row nothing.
+export function aboveQuad(q: Quad, rows: number, row: number): Quad | null {
+  return row < rows ? strip(q, 0, 1 - row / rows) : null
+}
+
+// Where along the line v of the frame (u 0 left, 1 right) the page x is x, held to the
+// frame. The map keeps the order of points along a line, so x only grows with u.
+export function uAtX(q: Quad, v: number, x: number): number {
+  const m = quadMap(q)
+  if (x <= m(0, v).x) return 0
+  if (x >= m(1, v).x) return 1
+  let lo = 0, hi = 1
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2
+    if (m(mid, v).x < x) lo = mid
+    else hi = mid
+  }
+  return (lo + hi) / 2
+}
+
+// The mean height of one row, as a fraction of the page height: the mean of the left and
+// right sides, since the box around a slanted frame is taller than its rows.
+export function rowHeight(q: Quad, rows: number): number {
+  return ((q[3].y - q[0].y) + (q[2].y - q[1].y)) / 2 / Math.max(1, rows)
+}
+
 // The lines between the rows, top to bottom.
 export function rowLines(q: Quad, rows: number): [Pt, Pt][] {
   const m = quadMap(q)
@@ -132,3 +158,7 @@ export function moveQuadCorner(q: Quad, i: number, p: Pt, snapX: number, snapY: 
 const r2 = (v: number) => Math.round(v * 100) / 100
 export const pointsAttr = (q: Pt[], X: (v: number) => number, Y: (v: number) => number) =>
   q.map(p => `${r2(X(p.x))},${r2(Y(p.y))}`).join(' ')
+
+// An SVG path of closed shapes, one sub-path each.
+export const pathAttr = (shapes: Pt[][], X: (v: number) => number, Y: (v: number) => number) =>
+  shapes.map(q => `M${pointsAttr(q, X, Y).replace(/ /g, ' L')} Z`).join(' ')

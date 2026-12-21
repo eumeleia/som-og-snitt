@@ -2,19 +2,19 @@
 
 // The chart view: one chart in a full screen layer over the PDF, with its own zoom and pan
 // (Safari's would move the whole page, and the app must move the view itself after + and −),
-// the band on the row being knitted and big − and + for the linked counter. Drawn with
+// everything but the row being knitted darkened, and big − and + for the linked counter. Drawn with
 // pdf.js within what the page canvases leave of the canvas budget (usePdfRendering.ts).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 import { drawRegion as draw, freeCanvas as free } from './pdfRegion'
-import { chartPosition, type Edge } from '../_lib/chart-rows'
+import { chartPosition, type ChartPosition } from '../_lib/chart-rows'
 import { BAND_AT, chartRegion, holdAt, initialView, layoutFor, panBy, rowMiddle, viewAfterStep, visibleRegion, zoomAt, type Layout, type View } from '../_lib/chart-view'
 import { chartQuad, type ChartFrame, type FrameRect } from '../_lib/charts'
-import { belowQuad, pointsAttr, rowQuad } from '../_lib/chart-quad'
+import { pathAttr, pointsAttr, rowQuad, type Quad } from '../_lib/chart-quad'
 import type { ChartLink, Counter } from '../_lib/markup-ops'
 import { CANVAS_BUDGET, DETAIL_MAX, DPR_CAP, cappedScale, growRect, pageCanvasPixels } from './usePdfRendering'
 import { useWakeLock } from './useWakeLock'
-import { CHART_COLOR } from './ChartLayer'
+import { CHART_COLOR, DIM_OPACITY } from './ChartLayer'
 
 // The whole region is drawn this many times sharper than fitted to the width, so a first
 // zoom is sharp at once; past that a sharp canvas of the part on screen is drawn.
@@ -26,6 +26,27 @@ const MIN_PX = 100_000
 interface Drawn { canvas: HTMLCanvasElement; scale: number; rect: FrameRect }
 
 const label = (c: Counter | undefined) => c?.name || 'Bol'
+
+// Drawn over the chart, in the region's own px. On a row: all of the region darkened but a
+// hole for the row, with no line or colour over the row itself. Done: the chart darkened.
+// Before the start: only a thin frame.
+export function ChartViewerOverlay({ quad, rows, pos, region, layout }: {
+  quad: Quad; rows: number; pos: ChartPosition; region: FrameRect; layout: Layout
+}) {
+  const toY = (y: number) => ((y - region.y) / region.h) * layout.ch
+  const toX = (x: number) => ((x - region.x) / region.w) * layout.cw
+  const all = [{ x: region.x, y: region.y }, { x: region.x + region.w, y: region.y }, { x: region.x + region.w, y: region.y + region.h }, { x: region.x, y: region.y + region.h }]
+  const dark = pos.kind === 'row' ? [all, rowQuad(quad, rows, pos.row)] : pos.kind === 'done' ? [quad] : null
+  return (
+    <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox={`0 0 ${layout.cw} ${layout.ch}`} preserveAspectRatio="none">
+      {dark ? (
+        <path data-viewer-dim d={pathAttr(dark, toX, toY)} fillRule="evenodd" fill="#000000" fillOpacity={DIM_OPACITY} />
+      ) : (
+        <polygon points={pointsAttr(quad, toX, toY)} fill="none" stroke={CHART_COLOR} strokeOpacity={0.6} strokeWidth={1} vectorEffect="non-scaling-stroke" />
+      )}
+    </svg>
+  )
+}
 
 export default function ChartViewer({ doc, sizes, chart, linked, counters, link, onStep, onEditStart, onSwitch, onShowInPdf, onClose }: {
   doc: PDFDocumentProxy
@@ -49,21 +70,20 @@ export default function ChartViewer({ doc, sizes, chart, linked, counters, link,
   const [error, setError] = useState<string | null>(null)
 
   const page = sizes[chart.page - 1]
-  const frame = useMemo(() => ({ x: chart.x, y: chart.y, w: chart.w, h: chart.h }), [chart.x, chart.y, chart.w, chart.h])
-  const region = useMemo(() => chartRegion(frame), [frame])
+  const quad = useMemo(() => chartQuad(chart), [chart])
+  const region = useMemo(() => chartRegion(quad, chart.rows, page ?? { width: 1, height: 1 }), [quad, chart.rows, page])
   const layout: Layout | null = stage && page ? layoutFor(stage.w, stage.h, region, page) : null
   const counter = counters.find(c => c.id === link.counter_id)
   const pos = chartPosition(link, counter?.value, chart.rows)
-  const quad = useMemo(() => chartQuad(chart), [chart])
   // The band's content y where it is held still: see holdAt.
-  const bandY = (row: number, edge: Edge, l: Layout, scale: number) =>
-    rowMiddle(quad, chart.rows, row, holdAt(edge, l, scale), region, l)
+  const bandY = (row: number, l: Layout, v: View) =>
+    rowMiddle(quad, chart.rows, row, holdAt(link.flat, l, v, quad, chart.rows, row, region), region, l)
 
   // A new chart or a new stage size (the phone turned) starts fitted again.
   const viewKey = layout ? `${chart.id}|${layout.vw}|${layout.vh}` : ''
   const [viewState, setViewState] = useState<{ key: string; view: View } | null>(null)
   if (layout && viewState?.key !== viewKey) {
-    setViewState({ key: viewKey, view: initialView(layout, pos.kind === 'row' ? bandY(pos.row, pos.edge, layout, 1) : null) })
+    setViewState({ key: viewKey, view: initialView(layout, pos.kind === 'row' ? bandY(pos.row, layout, { scale: 1, tx: 0, ty: 0 }) : null) })
   }
   const view = viewState?.key === viewKey ? viewState.view : null
   const setView = (f: (v: View) => View) => setViewState(s => (s ? { key: s.key, view: f(s.view) } : s))
@@ -204,9 +224,12 @@ export default function ChartViewer({ doc, sizes, chart, linked, counters, link,
     settleSoon()
   }
 
-  // Safari's own pinch would zoom the whole page; touch-action alone has not always stopped it.
+  // Safari's own pinch would zoom the whole page under the layer, which then follows a frame
+  // late and lets the PDF show along an edge; touch-action alone has not always stopped it.
+  // On the whole view, so a pinch that starts on a bar is stopped too.
+  const rootRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    const el = stageRef.current
+    const el = rootRef.current
     if (!el) return
     const stop = (e: Event) => e.preventDefault()
     const touch = (e: TouchEvent) => { if (e.touches.length > 1) e.preventDefault() }
@@ -229,30 +252,12 @@ export default function ChartViewer({ doc, sizes, chart, linked, counters, link,
     if (layout && view && to.kind === 'row') {
       // The band's height on screen now; where a band appears for the first time, a little
       // below the middle.
-      const screenY = pos.kind === 'row' ? bandY(pos.row, pos.edge, layout, view.scale) * view.scale + view.ty : layout.vh * BAND_AT
-      setView(v => viewAfterStep(v, layout, (screenY - v.ty) / v.scale, bandY(to.row, to.edge, layout, v.scale), to.edge))
+      const screenY = pos.kind === 'row' ? bandY(pos.row, layout, view) * view.scale + view.ty : layout.vh * BAND_AT
+      setView(v => viewAfterStep(v, layout, (screenY - v.ty) / v.scale, bandY(to.row, layout, v), link.flat))
       settleSoon()
     }
     onStep(counter.id, delta)
   }
-
-  // ---- Drawn over the chart, in the region's own px ----
-  const overlay = layout && (() => {
-    const toY = (y: number) => ((y - region.y) / region.h) * layout.ch
-    const toX = (x: number) => ((x - region.x) / region.w) * layout.cw
-    const band = pos.kind === 'row' ? rowQuad(quad, chart.rows, pos.row) : null
-    const knitted = pos.kind === 'done' ? quad : pos.kind === 'row' ? belowQuad(quad, chart.rows, pos.row) : null
-    return (
-      <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox={`0 0 ${layout.cw} ${layout.ch}`} preserveAspectRatio="none">
-        {knitted && <polygon data-viewer-knitted points={pointsAttr(knitted, toX, toY)} fill="#FFFFFF" fillOpacity={0.6} />}
-        <polygon points={pointsAttr(quad, toX, toY)} fill="none" stroke={CHART_COLOR} strokeOpacity={0.6} strokeWidth={1} vectorEffect="non-scaling-stroke" />
-        {band && (
-          <polygon data-viewer-band points={pointsAttr(band, toX, toY)} strokeLinejoin="round"
-            fill={CHART_COLOR} fillOpacity={0.1} stroke={CHART_COLOR} strokeWidth={3} vectorEffect="non-scaling-stroke" />
-        )}
-      </svg>
-    )
-  })()
 
   const status = pos.kind === 'row' ? `Rad ${pos.row} av ${pos.rows}`
     : pos.kind === 'before' ? `Starter når ${label(counter)} står på ${pos.startsAt}`
@@ -261,8 +266,10 @@ export default function ChartViewer({ doc, sizes, chart, linked, counters, link,
   const big = 'flex-1 max-w-[9rem] h-16 rounded-2xl bg-[#2E5339] text-white text-3xl font-medium disabled:opacity-40 active:bg-[#24432D]'
 
   return (
-    <div role="dialog" aria-label={`Diagram: ${chart.label}`} data-chart-viewer
-      className="absolute inset-0 z-[28] pointer-events-auto flex flex-col bg-stone-200 select-none">
+    // manipulation: a quick second tap on + is not taken as a double tap to zoom.
+    <div ref={rootRef} role="dialog" aria-label={`Diagram: ${chart.label}`} data-chart-viewer
+      className="absolute inset-0 z-[28] pointer-events-auto flex flex-col bg-stone-200 select-none"
+      style={{ touchAction: 'manipulation' }}>
       <div className="shrink-0 bg-[#FAF7F4] border-b border-stone-300 px-3 pb-2 flex flex-col gap-2"
         style={{ paddingTop: 'calc(env(safe-area-inset-top) + 8px)' }}>
         <div className="flex items-center gap-2">
@@ -301,7 +308,7 @@ export default function ChartViewer({ doc, sizes, chart, linked, counters, link,
             style={{ width: layout.cw, height: layout.ch, transform: `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})`, transformOrigin: '0 0' }}>
             <div ref={baseSlot} className="absolute inset-0" />
             <div ref={detailSlot} className="absolute inset-0" />
-            {overlay}
+            <ChartViewerOverlay quad={quad} rows={chart.rows} pos={pos} region={region} layout={layout} />
           </div>
         )}
         {error && <p role="alert" className="absolute inset-x-4 top-4 px-3 py-2 rounded-xl bg-red-700 text-white text-sm">{error}</p>}

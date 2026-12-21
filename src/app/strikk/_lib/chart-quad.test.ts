@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
-  belowQuad, boundsOf, isConvex, isRectQuad, moveQuadCorner, parseQuad, quadCornerAt, quadFromRect, quadMap, quadOk,
-  rowLines, rowQuad, type Pt, type Quad,
+  aboveQuad, belowQuad, boundsOf, isConvex, isRectQuad, moveQuadCorner, parseQuad, quadCornerAt, quadFromRect, quadMap, quadOk,
+  rowHeight, rowLines, rowQuad, uAtX, type Pt, type Quad,
 } from './chart-quad'
 import { rowBand } from './chart-rows'
 
@@ -105,5 +105,31 @@ describe('moving a corner', () => {
   it('finds the corner nearest the finger', () => {
     expect(quadCornerAt(photo, { x: photo[2].x + 0.01, y: photo[2].y }, 0.03, 0.02)).toBe(2)
     expect(quadCornerAt(q, { x: 0.4, y: 0.4 }, 0.03, 0.02)).toBeNull()
+  })
+})
+
+describe('aboveQuad, uAtX and rowHeight', () => {
+  const q = quadFromRect(rect)
+  it('takes the rows above a row, none above the top row', () => {
+    // Row 3 of 12 from the bottom: rows 4–12 above it, the top 9/12 of the frame.
+    const a = aboveQuad(q, 12, 3)!
+    close(a[0], { x: rect.x, y: rect.y })
+    close(a[2], { x: rect.x + rect.w, y: rect.y + (rect.h * 9) / 12 })
+    expect(aboveQuad(q, 12, 12)).toBeNull()
+  })
+
+  it('finds where along a row a page x is, held to the frame', () => {
+    expect(uAtX(q, 0.5, rect.x + rect.w * 0.3)).toBeCloseTo(0.3, 9)
+    expect(uAtX(q, 0.5, 0)).toBe(0)
+    expect(uAtX(q, 0.5, 1)).toBe(1)
+    // On the photographed grid: column 12 of 30 at grid row 6.
+    const p = project(12, 6)
+    expect(uAtX(photo, 6 / ROWS, p.x)).toBeCloseTo(12 / COLS, 6)
+  })
+
+  it('measures a row on the sides of the frame', () => {
+    expect(rowHeight(q, 12)).toBeCloseTo(rect.h / 12, 12)
+    const slant: Quad = [{ x: 0.2, y: 0.3 }, { x: 0.8, y: 0.36 }, { x: 0.8, y: 0.66 }, { x: 0.2, y: 0.6 }]
+    expect(rowHeight(slant, 10)).toBeCloseTo(0.03, 12)
   })
 })
