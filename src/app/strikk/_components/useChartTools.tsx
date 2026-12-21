@@ -222,6 +222,8 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
     onFrame,
     panelHeight: edit ? panelHeight : 0,
     openList: () => { setError(null); setSheet({ kind: 'list' }) },
+    // From the chart view: the start and the other choices for a chart already linked.
+    chooseLink: (chartId: string) => setSheet({ kind: 'link', chartId, then: 'none' }),
     close: () => setSheet(null),
     linkOf,
     ui,

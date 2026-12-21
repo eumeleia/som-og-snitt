@@ -10,12 +10,13 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
 
-const DPR_CAP = 3
+export const DPR_CAP = 3
 // Safari on iPhone stops drawing canvases somewhere above this in total, so all canvases
-// together stay under it; base canvases of pages off screen are freed first.
-const CANVAS_BUDGET = 12_000_000
+// together stay under it; base canvases of pages off screen are freed first. The chart view
+// (ChartViewer) draws within what the pages leave of it.
+export const CANVAS_BUDGET = 12_000_000
 const BASE_MAX = 4_000_000
-const DETAIL_MAX = 6_000_000
+export const DETAIL_MAX = 6_000_000
 // A new render only when the wanted resolution is more than this far from the current.
 const RERENDER_RATIO = 0.2
 // The detail canvas reaches this far (share of the visible size) past each edge, so a
@@ -72,6 +73,14 @@ export function cappedScale(scale: number, size: { width: number; height: number
   return px > max ? scale * Math.sqrt(max / px) : scale
 }
 
+// What the page canvases of every mounted reader hold now, in pixels.
+const pageUsage = new Set<() => number>()
+export function pageCanvasPixels(): number {
+  let total = 0
+  for (const used of pageUsage) total += used()
+  return total
+}
+
 export function usePdfRendering(
   doc: PDFDocumentProxy,
   sizes: { width: number; height: number }[],
@@ -81,9 +90,20 @@ export function usePdfRendering(
   // Told whether a page's base canvas was drawn or failed, so a blank page can be explained.
   // Held in a ref, so a new function does not restart the rendering.
   onBaseRender?: (num: number, ok: boolean) => void,
+  // While the chart view covers the pages: nothing new is drawn and the sharp detail
+  // canvases are freed, so the chart view has room. The base canvases stay, so the pages are
+  // there at once when it closes.
+  paused = false,
 ) {
   const onBaseRenderRef = useRef(onBaseRender)
   useLayoutEffect(() => { onBaseRenderRef.current = onBaseRender })
+  const pausedRef = useRef(paused)
+  const setPaused = useRef<((p: boolean) => void) | null>(null)
+  useLayoutEffect(() => {
+    if (pausedRef.current === paused) return
+    pausedRef.current = paused
+    setPaused.current?.(paused)
+  }, [paused])
   useEffect(() => {
     // A failed redraw of a page that still shows its old canvas is not reported: it is not blank.
     const report = (job: Job, ok: boolean) => {
@@ -135,6 +155,7 @@ export function usePdfRendering(
     }
 
     function nextJob(): Job | null {
+      if (pausedRef.current) return null
       const shown = onScreen()
       const z = zoom()
       if (z > ZOOMED) {
@@ -320,6 +341,13 @@ export function usePdfRendering(
         void pump()
       }, SETTLE_MS)
     }
+    pageUsage.add(used)
+    setPaused.current = p => {
+      if (!p) { settle(); return }
+      if (current?.kind === 'detail') task?.cancel()
+      for (const num of [...detail.keys()]) drop(detail, num)
+    }
+
     const vv = window.visualViewport
     vv?.addEventListener('resize', settle)
     vv?.addEventListener('scroll', settle)
@@ -330,6 +358,8 @@ export function usePdfRendering(
 
     return () => {
       disposed = true
+      pageUsage.delete(used)
+      setPaused.current = null
       task?.cancel()
       nearObserver.disconnect()
       farObserver.disconnect()

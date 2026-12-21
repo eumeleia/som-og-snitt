@@ -37,7 +37,9 @@ import { fetchProjectBundle, OFFLINE_EVENT, ProjectMissingError } from '../_lib/
 import { formatPair, type PairMember } from '../_lib/yarn-recipes'
 import { announceTrash } from '@/lib/soppelkurv-client'
 import type { ChartFrame } from '../_lib/charts'
-import { useChartTools } from './useChartTools'
+import { showChartInPdf, useChartTools } from './useChartTools'
+import ChartViewer from './ChartViewer'
+import { useWakeLock } from './useWakeLock'
 
 // Every colour whose yarns are all in the catalogue, as a pair (carry-along) or a single
 // yarn «Alternativ» can look up.
@@ -166,36 +168,6 @@ function useVisualViewportBox() {
   return box
 }
 
-function useWakeLock(active: boolean) {
-  const [got, setGot] = useState<boolean | null>(null)
-  useEffect(() => {
-    if (!active) return
-    let lock: WakeLockSentinel | null = null
-    let cancelled = false
-    async function request() {
-      if (cancelled || document.visibilityState !== 'visible' || (lock && !lock.released)) return
-      if (!('wakeLock' in navigator)) { setGot(false); return }
-      try {
-        lock = await navigator.wakeLock.request('screen')
-        setGot(true)
-        lock.addEventListener('release', () => setGot(false))
-      } catch {
-        setGot(false)
-      }
-    }
-    void request()
-    document.addEventListener('visibilitychange', request)
-    document.addEventListener('pointerdown', request)
-    return () => {
-      cancelled = true
-      document.removeEventListener('visibilitychange', request)
-      document.removeEventListener('pointerdown', request)
-      void lock?.release()
-    }
-  }, [active])
-  return got
-}
-
 // keepalive lets a position saved as the page is left still arrive.
 async function patchProject(id: string, body: Record<string, unknown>, keepalive = false) {
   const res = await fetch(`/api/strikk/projects/${id}`, {
@@ -233,6 +205,8 @@ type PdfState =
 // entry over the PDF («Til prosjektet»). Then back is one step in history.
 const PDF_OVER_INFO = 'strikkPdfOverMappe'
 const INFO_OVER_PDF = 'strikkMappeOverPdf'
+// The chart view is open over the PDF; back and the swipe close it first.
+const CHART_OVER_PDF = 'strikkDiagramOverPdf'
 const historyMark = (key: string) => (window.history.state as Record<string, unknown> | null)?.[key] === true
 
 // Fields of an open PdfView that the database's answer may replace, when none is changed here.
@@ -1038,13 +1012,44 @@ function PdfView({ projectId, project, recipe, charts, onChartsChanged, sizeLabe
   }
 
   const onCounterHeight = useCallback((h: number) => setCounterHeight(h), [])
+
+  // The chart view, opened from Diagrammer or a chart's label, with its own history step.
+  const [viewerId, setViewerId] = useState<string | null>(null)
+  const showAfterClose = useRef<ChartFrame | null>(null)
+  useEffect(() => {
+    const onPop = () => {
+      if (historyMark(CHART_OVER_PDF)) return
+      setViewerId(null)
+      const c = showAfterClose.current
+      showAfterClose.current = null
+      if (c) requestAnimationFrame(() => showChartInPdf(c))
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+  const openViewer = useCallback((c: ChartFrame) => {
+    if (!historyMark(CHART_OVER_PDF)) window.history.pushState({ [CHART_OVER_PDF]: true }, '', window.location.href)
+    setTool(null)
+    setSheetOpen(false)
+    setViewerId(c.id)
+  }, [])
+  function closeViewer(show: ChartFrame | null) {
+    if (historyMark(CHART_OVER_PDF)) { showAfterClose.current = show; window.history.back(); return }
+    setViewerId(null)
+    if (show) requestAnimationFrame(() => showChartInPdf(show))
+  }
+
   const chartTools = useChartTools({
     oppskriftId: project.oppskrift_id,
     enabled: project.charts_enabled === true && !!project.oppskrift_id && !!recipe,
     charts, onChartsChanged, pdfSha,
     pageCount: pdf.kind === 'ready' ? pdf.sizes.length : 0,
     counters: state.counters, links: state.links ?? [], change,
+    onOpenLinked: openViewer,
   })
+  const linkedCharts = charts.filter(c => c.pdf_sha256 === pdfSha && chartTools.linkOf(c.id))
+  const viewerChart = linkedCharts.find(c => c.id === viewerId) ?? null
+  const viewerLink = viewerChart ? chartTools.linkOf(viewerChart.id) : null
   const barHidden = useBarHidden(placed && pdf.kind === 'ready', tool !== null || toolMenuOpen || menuOpen || sheetOpen || calcOpen || chartTools.open)
 
   // Pages whose canvas could not be drawn; each stays listed until it is drawn.
@@ -1098,6 +1103,7 @@ function PdfView({ projectId, project, recipe, charts, onChartsChanged, sizeLabe
           onChartTap={chartTools.onChartTap}
           frameEdit={chartTools.frameEdit}
           onFrame={chartTools.onFrame}
+          paused={viewerChart !== null}
         />
       )}
 
@@ -1242,6 +1248,22 @@ function PdfView({ projectId, project, recipe, charts, onChartsChanged, sizeLabe
         )}
 
         {calcOpen && <StitchCalculatorSheet onClose={() => setCalcOpen(false)} />}
+
+        {pdf.kind === 'ready' && viewerChart && viewerLink && (
+          <ChartViewer
+            doc={pdf.doc}
+            sizes={pdf.sizes}
+            chart={viewerChart}
+            linked={linkedCharts}
+            counters={state.counters}
+            link={viewerLink}
+            onStep={(cid, delta) => commit({ type: 'counter_step', id: cid, delta, opId: crypto.randomUUID() })}
+            onEditStart={() => chartTools.chooseLink(viewerChart.id)}
+            onSwitch={setViewerId}
+            onShowInPdf={() => closeViewer(viewerChart)}
+            onClose={() => closeViewer(null)}
+          />
+        )}
 
         {pdf.kind === 'ready' && chartTools.enabled && chartTools.ui}
 

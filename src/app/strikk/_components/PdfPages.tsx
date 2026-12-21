@@ -58,6 +58,8 @@ interface Props {
   // The frame being marked (tool 'frame'); page is null until one is drawn.
   frameEdit?: { page: number | null; rect: FrameRect | null; rows: number } | null
   onFrame?: (page: number | null, rect: FrameRect | null) => void
+  // The chart view covers the pages: no new canvases (usePdfRendering).
+  paused?: boolean
 }
 
 function pathFor(points: number[], aspect: number): string {
@@ -180,7 +182,7 @@ interface Framing {
 export default function PdfPages({
   doc, sizes, strokes, sizeMarks, currentPage, initialPage, initialOffset = 0, onPlaced, tool, color, width, jsTwoFingerScroll, bottomPadding,
   topPadding = 'env(safe-area-inset-top)', onPageRender, onStrokeAdd, onStrokeSplits, onDrawStart,
-  charts, onChartTap, frameEdit = null, onFrame,
+  charts, onChartTap, frameEdit = null, onFrame, paused = false,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const pageEls = useRef(new Map<number, HTMLDivElement>())
@@ -224,7 +226,7 @@ export default function PdfPages({
   }, [doc])
 
   // ---- Rendering: see usePdfRendering ----
-  usePdfRendering(doc, sizes, pageEls, containerRef, TAG, onPageRender)
+  usePdfRendering(doc, sizes, pageEls, containerRef, TAG, onPageRender, paused)
 
   // ---- Drawing ----
   function livePath(d: Drawing) {
