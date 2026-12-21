@@ -14,7 +14,7 @@ let removeCalls: number[]
 let stored: Set<string>
 const MAX_ROWS = 1000
 const CASCADE: Record<string, [string, string][]> = {
-  strikk_oppskrift: [['strikk_size', 'oppskrift_id'], ['strikk_yarn_line', 'oppskrift_id'], ['strikk_yarn_amount', 'oppskrift_id'], ['strikk_wish', 'oppskrift_id'], ['strikk_folder_recipe', 'oppskrift_id']],
+  strikk_oppskrift: [['strikk_size', 'oppskrift_id'], ['strikk_yarn_line', 'oppskrift_id'], ['strikk_yarn_amount', 'oppskrift_id'], ['strikk_wish', 'oppskrift_id'], ['strikk_folder_recipe', 'oppskrift_id'], ['strikk_chart', 'oppskrift_id']],
   strikk_project: [['strikk_project_yarn', 'project_id'], ['strikk_project_photo', 'project_id'], ['strikk_project_counter', 'project_id'], ['strikk_yarn_stash_project', 'project_id']],
   strikk_project_counter: [['strikk_project_counter_note', 'counter_id']],
   strikk_yarn_stash: [['strikk_yarn_stash_project', 'stash_id']],
@@ -115,6 +115,7 @@ beforeEach(() => {
     strikk_yarn_amount: [{ id: 'a1', oppskrift_id: 'r1', size_id: 'sz1', amount: 200, amount_calc: 200 }],
     strikk_wish: [{ id: 'w1', oppskrift_id: 'r1', image_path: 'w1.jpg' }],
     strikk_folder_recipe: [{ folder_id: 'f1', oppskrift_id: 'r1' }],
+    strikk_chart: [{ id: 'ch1', oppskrift_id: 'r1', label: 'Diagram A', page: 2, x: 0.1, y: 0.2, w: 0.5, h: 0.3, rows: 24, pdf_sha256: 'abc' }],
     strikk_project: [
       { id: 'p1', name: 'Frej til meg', status: 'done', oppskrift_id: 'r1', cover_path: 'p1/cover.jpg' },
       { id: 'p2', name: 'Iris', status: 'in_progress', oppskrift_id: 'r2', cover_path: null },
@@ -150,6 +151,7 @@ describe('strikk recipe', () => {
     expect(title).toBe('Frej')
     expect(tables.strikk_oppskrift.map(r => r.id)).toEqual(['r2'])
     expect(tables.strikk_yarn_amount).toEqual([])
+    expect(tables.strikk_chart).toEqual([])
     expect(tables.strikk_project.find(p => p.id === 'p1')!.oppskrift_id).toBeNull()
 
     const r = await restoreGroup(dbs, gruppe)
@@ -157,6 +159,7 @@ describe('strikk recipe', () => {
     expect(tables.strikk_oppskrift.map(x => x.id).sort()).toEqual(['r1', 'r2'])
     expect(tables.strikk_yarn_amount.map(x => x.size_id)).toEqual(['sz1'])
     expect(tables.strikk_wish.map(x => x.id)).toEqual(['w1'])
+    expect(tables.strikk_chart).toEqual([{ id: 'ch1', oppskrift_id: 'r1', label: 'Diagram A', page: 2, x: 0.1, y: 0.2, w: 0.5, h: 0.3, rows: 24, pdf_sha256: 'abc' }])
     expect(tables.strikk_folder_recipe).toHaveLength(1)
     expect(tables.strikk_project.find(p => p.id === 'p1')!.oppskrift_id).toBe('r1')
     expect(tables.soppelkurv).toEqual([])

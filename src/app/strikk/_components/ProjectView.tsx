@@ -10,7 +10,7 @@ import { STATUSES, STATUS_LABEL, mergeFreshProject, sortedYarn, startPosition, t
 import { amountForLine, formatAmountForLine } from '../_lib/project-amounts'
 import { comboFromRow, swatchFromRow } from '../_lib/combos'
 import { rankAlternatives, mainFibre, type Alternative, type RawCombo, type RawSwatch } from '../_lib/yarn-alternatives'
-import { applyOps, undoOps, type Counter, type CounterNote, type DocState, type Op, type Stroke, type Tool } from '../_lib/markup-ops'
+import { applyOps, undoOps, type ChartLink, type Counter, type CounterNote, type DocState, type Op, type Stroke, type Tool } from '../_lib/markup-ops'
 import { popStep, pushStep, readStack, writeStack, type UndoStep } from '../_lib/undo-stack'
 import { enqueue, pendingOps, subscribe, subscribeServerCounters, type QueueStatus } from '../_lib/project-save-queue'
 import { DriveAuthExpiredError, DriveFileMissingError, downloadPdf, driveSha256, sha256Hex } from '../_lib/drive'
@@ -36,6 +36,8 @@ import { writeLastPdf } from '../_lib/last-pdf'
 import { fetchProjectBundle, OFFLINE_EVENT, ProjectMissingError } from '../_lib/project-bundle'
 import { formatPair, type PairMember } from '../_lib/yarn-recipes'
 import { announceTrash } from '@/lib/soppelkurv-client'
+import type { ChartFrame } from '../_lib/charts'
+import { useChartTools } from './useChartTools'
 
 // Every colour whose yarns are all in the catalogue, as a pair (carry-along) or a single
 // yarn «Alternativ» can look up.
@@ -234,7 +236,14 @@ const INFO_OVER_PDF = 'strikkMappeOverPdf'
 const historyMark = (key: string) => (window.history.state as Record<string, unknown> | null)?.[key] === true
 
 // Fields of an open PdfView that the database's answer may replace, when none is changed here.
-const PDF_FIELDS: (keyof Project)[] = ['strokes', 'counters', 'counter_notes', 'counter_tables', 'current_page']
+const PDF_FIELDS: (keyof Project)[] = ['strokes', 'counters', 'counter_notes', 'counter_tables', 'current_page', 'chart_links']
+
+// The saved project as PdfView works on it. Links only once migration 040 has run.
+function docState(p: Project): DocState {
+  const s: DocState = { strokes: p.strokes as Stroke[], counters: p.counters as Counter[], notes: (p.counter_notes ?? []) as CounterNote[] }
+  if (p.charts_enabled) s.links = (p.chart_links ?? []) as ChartLink[]
+  return s
+}
 
 export default function ProjectView({ id }: { id: string }) {
   const router = useRouter()
@@ -247,6 +256,9 @@ export default function ProjectView({ id }: { id: string }) {
   const [combos, setCombos] = useState<RawCombo[]>([])
   const [swatches, setSwatches] = useState<RawSwatch[]>([])
   const [yarnLines, setYarnLines] = useState<YarnLine[]>([])
+  const [charts, setCharts] = useState<ChartFrame[]>([])
+  // A chart saved here since the project opened: the database's answer may be older.
+  const chartsChangedHere = useRef(false)
   const [view, setView] = useState<'info' | 'pdf'>('info')
   // The page is static and may come from the service worker, stored without its query
   // string, so ?view=pdf is read from the address.
@@ -284,6 +296,8 @@ export default function ProjectView({ id }: { id: string }) {
   const changedHere = useRef(new Set<keyof Project>())
   const projectRef = useRef(project)
   useLayoutEffect(() => { projectRef.current = project })
+  const projectChartsRef = useRef(charts)
+  useLayoutEffect(() => { projectChartsRef.current = charts })
   // Bumped when the database's strokes, counters and «Gjeldende side» may go into an open PdfView.
   const [dbRevision, setDbRevision] = useState(0)
 
@@ -302,14 +316,14 @@ export default function ProjectView({ id }: { id: string }) {
     }
     const write = () => {
       idbStore.getBundle(id).then(b => {
-        if (b) return idbStore.putBundle({ ...b, project, savedAt: new Date().toISOString() })
+        if (b) return idbStore.putBundle({ ...b, project, charts, savedAt: new Date().toISOString() })
       }).catch(err => console.error('[offline] update', err))
     }
     const t = setTimeout(write, 1000)
     const hidden = () => { if (document.visibilityState === 'hidden') write() }
     document.addEventListener('visibilitychange', hidden)
     return () => { clearTimeout(t); document.removeEventListener('visibilitychange', hidden) }
-  }, [project, id])
+  }, [project, charts, id])
 
   useEffect(() => {
     let cancelled = false
@@ -332,12 +346,14 @@ export default function ProjectView({ id }: { id: string }) {
       setYarns(b.yarns)
       setCombos(b.combos.map(comboFromRow))
       setSwatches(b.swatches.map(swatchFromRow))
+      setCharts(b.charts ?? [])
       setLoad({ kind: 'ready' })
     }
     // The copy on this device first, then the database in the background. The position
     // saved on this device wins over both.
     ;(async () => {
       changedHere.current = new Set()
+      chartsChangedHere.current = false
       const local = readLocalPosition(id)
       const stored = hasIndexedDb() ? await idbStore.getBundle(id).catch(() => null) : null
       if (cancelled) return
@@ -367,10 +383,12 @@ export default function ProjectView({ id }: { id: string }) {
           setYarns(b.yarns)
           setCombos(b.combos.map(comboFromRow))
           setSwatches(b.swatches.map(swatchFromRow))
+          if (chartsChangedHere.current) fresh = { ...fresh, charts: undefined }
+          else setCharts(b.charts ?? [])
           if (!PDF_FIELDS.some(k => changed.has(k))) setDbRevision(r => r + 1)
         }
         if (fresh.project.status === 'in_progress' && hasIndexedDb()) {
-          idbStore.putBundle({ ...fresh, projectId: id, savedAt: new Date().toISOString() })
+          idbStore.putBundle({ ...fresh, charts: fresh.charts ?? projectChartsRef.current, projectId: id, savedAt: new Date().toISOString() })
             .then(() => window.dispatchEvent(new Event(OFFLINE_EVENT)))
             .catch(err => console.error('[offline] save', err))
         }
@@ -465,6 +483,8 @@ export default function ProjectView({ id }: { id: string }) {
           projectId={id}
           project={project}
           recipe={recipe}
+          charts={charts}
+          onChartsChanged={list => { chartsChangedHere.current = true; setCharts(list) }}
           sizeLabels={extraction?.sizes.map(s => s.label) ?? []}
           dbRevision={dbRevision}
           onSaved={savedHere}
@@ -778,10 +798,13 @@ async function readSizeMarks(doc: PDFDocumentProxy, labels: string[], k: number,
   return findSizeMarks(pages, labels, k, measure)
 }
 
-function PdfView({ projectId, project, recipe, sizeLabels, dbRevision, onSaved, onBack, onToProject }: {
+function PdfView({ projectId, project, recipe, charts, onChartsChanged, sizeLabels, dbRevision, onSaved, onBack, onToProject }: {
   projectId: string
   project: Project
   recipe: { title: string | null; drive_file_id: string; file_name: string } | null
+  // The recipe's chart frames (migration 040), saved through the charts route.
+  charts: ChartFrame[]
+  onChartsChanged: (list: ChartFrame[]) => void
   sizeLabels: string[]
   // Changes when project holds the database's strokes, counters and «Gjeldende side» and
   // nothing of them was changed here.
@@ -796,9 +819,7 @@ function PdfView({ projectId, project, recipe, sizeLabels, dbRevision, onSaved, 
   ))
   // Changes not yet sent (made without a network, or still on their way) on top of the
   // saved project, so they show again when the project is reopened.
-  const [state, setState] = useState<DocState>(() => applyOps(
-    { strokes: project.strokes as Stroke[], counters: project.counters as Counter[], notes: (project.counter_notes ?? []) as CounterNote[] }, pendingOps(projectId),
-  ))
+  const [state, setState] = useState<DocState>(() => applyOps(docState(project), pendingOps(projectId)))
   const stateRef = useRef(state)
   useLayoutEffect(() => { stateRef.current = state })
   const [undoStack, setUndoStack] = useState<UndoStep[]>(() => readStack(projectId))
@@ -811,14 +832,14 @@ function PdfView({ projectId, project, recipe, sizeLabels, dbRevision, onSaved, 
   const [currentPage, setCurrentPage] = useState<number | null>(project.current_page)
   const [pageError, setPageError] = useState<string | null>(null)
   const [pdfChanged, setPdfChanged] = useState(false)
+  // sha256 of the PDF on screen, for the chart frames marked in it.
+  const [pdfSha, setPdfSha] = useState<string | null>(null)
 
   // The database's answer, followed during render (not in an effect).
   const [seenRevision, setSeenRevision] = useState(dbRevision)
   if (dbRevision !== seenRevision) {
     setSeenRevision(dbRevision)
-    setState(applyOps(
-      { strokes: project.strokes as Stroke[], counters: project.counters as Counter[], notes: (project.counter_notes ?? []) as CounterNote[] }, pendingOps(projectId),
-    ))
+    setState(applyOps(docState(project), pendingOps(projectId)))
     setCurrentPage(project.current_page)
   }
 
@@ -928,21 +949,26 @@ function PdfView({ projectId, project, recipe, sizeLabels, dbRevision, onSaved, 
         const stored = keep ? await idbStore.getPdf(fileId).catch(() => null) : null
         if (cancelled) return
         let bytes: Uint8Array
+        // Worked out before pdf.js takes the bytes; a Blob holds its own copy.
+        let sha: Promise<string>
         if (stored) {
           // pdf.js takes over (detaches) the bytes it gets, so it gets a copy.
           bytes = new Uint8Array(stored.bytes.slice(0))
+          sha = stored.sha256 ? Promise.resolve(stored.sha256) : sha256Hex(new Blob([stored.bytes]))
         } else {
           setPdf({ kind: 'loading', text: 'Henter PDF fra Disk …' })
           bytes = await downloadPdf(fileId, fileName)
           if (cancelled) return
+          sha = sha256Hex(new Blob([bytes.slice()]))
           if (keep) {
             const copy = bytes.slice().buffer as ArrayBuffer
-            sha256Hex(new Blob([copy]))
+            sha
               .then(sha256 => idbStore.putPdf({ fileId, bytes: copy, savedAt: new Date().toISOString(), sha256 }))
               .then(() => window.dispatchEvent(new Event(OFFLINE_EVENT)))
               .catch(err => console.error('[offline] pdf', err))
           }
         }
+        sha.then(h => { if (!cancelled) setPdfSha(h) }).catch(err => console.error('[strikk] pdf sha256', err))
         setPdf({ kind: 'loading', text: 'Åpner PDF …' })
         const opened = await openPdf(bytes)
         if (cancelled) { void opened.doc.destroy(); return }
@@ -974,7 +1000,7 @@ function PdfView({ projectId, project, recipe, sizeLabels, dbRevision, onSaved, 
     const next = applyOps(stateRef.current, ops)
     stateRef.current = next
     setState(next)
-    onSaved({ strokes: next.strokes, counters: next.counters, counter_notes: next.notes })
+    onSaved({ strokes: next.strokes, counters: next.counters, counter_notes: next.notes, ...(next.links ? { chart_links: next.links } : {}) })
     for (const op of ops) enqueue(projectId, op)
   }
 
@@ -1012,7 +1038,14 @@ function PdfView({ projectId, project, recipe, sizeLabels, dbRevision, onSaved, 
   }
 
   const onCounterHeight = useCallback((h: number) => setCounterHeight(h), [])
-  const barHidden = useBarHidden(placed && pdf.kind === 'ready', tool !== null || toolMenuOpen || menuOpen || sheetOpen || calcOpen)
+  const chartTools = useChartTools({
+    oppskriftId: project.oppskrift_id,
+    enabled: project.charts_enabled === true && !!project.oppskrift_id && !!recipe,
+    charts, onChartsChanged, pdfSha,
+    pageCount: pdf.kind === 'ready' ? pdf.sizes.length : 0,
+    counters: state.counters, links: state.links ?? [], change,
+  })
+  const barHidden = useBarHidden(placed && pdf.kind === 'ready', tool !== null || toolMenuOpen || menuOpen || sheetOpen || calcOpen || chartTools.open)
 
   // Pages whose canvas could not be drawn; each stays listed until it is drawn.
   const [brokenPages, setBrokenPages] = useState<number[]>([])
@@ -1051,16 +1084,20 @@ function PdfView({ projectId, project, recipe, sizeLabels, dbRevision, onSaved, 
           initialPage={start?.page}
           initialOffset={start?.offset ?? 0}
           onPlaced={onPlaced}
-          tool={tool}
+          tool={chartTools.editing ? 'frame' : tool}
           color={active.color}
           width={active.width}
           jsTwoFingerScroll={jsTwoFinger}
-          bottomPadding={countersVisible ? counterHeight : 0}
+          bottomPadding={Math.max(countersVisible ? counterHeight : 0, chartTools.panelHeight)}
           topPadding={BAR_HEIGHT}
           onPageRender={onPageRender}
           onStrokeAdd={s => commitAction([{ type: 'stroke_add', stroke: s }])}
           onStrokeSplits={splits => commitAction(splits.map(x => ({ type: 'stroke_split' as const, id: x.id, parts: x.parts })))}
           onDrawStart={() => { setSheetOpen(false); setMenuOpen(false); setToolMenuOpen(false) }}
+          charts={chartTools.enabled ? chartTools.pageCharts : undefined}
+          onChartTap={chartTools.onChartTap}
+          frameEdit={chartTools.frameEdit}
+          onFrame={chartTools.onFrame}
         />
       )}
 
@@ -1130,6 +1167,7 @@ function PdfView({ projectId, project, recipe, sizeLabels, dbRevision, onSaved, 
                     onUndo={undo}
                     onPick={pickTool}
                     onCalc={() => { setToolMenuOpen(false); setCalcOpen(true) }}
+                    onCharts={chartTools.enabled ? () => { setToolMenuOpen(false); setTool(null); setSheetOpen(false); chartTools.openList() } : null}
                     sizeLabel={canMarkSize ? sizeLabels[sizeIndex!] : null}
                     sizeMarksOn={sizeMarksOn}
                     onToggleSize={toggleSizeMarks}
@@ -1204,6 +1242,8 @@ function PdfView({ projectId, project, recipe, sizeLabels, dbRevision, onSaved, 
         )}
 
         {calcOpen && <StitchCalculatorSheet onClose={() => setCalcOpen(false)} />}
+
+        {pdf.kind === 'ready' && chartTools.enabled && chartTools.ui}
 
         {sheetOpen && drawTool && (
           <ToolSheet
@@ -1452,12 +1492,14 @@ const TOOLS: Tool[] = ['marker', 'pen', 'eraser']
 
 // The hamburger's panel, right under the top bar: everything that used to float over the
 // recipe. Undo and the size switch keep it open, so they can be tapped again.
-function ToolMenu({ tool, undoCount, onUndo, onPick, onCalc, sizeLabel, sizeMarksOn, onToggleSize, onSheet, onToProject, onClose }: {
+function ToolMenu({ tool, undoCount, onUndo, onPick, onCalc, onCharts, sizeLabel, sizeMarksOn, onToggleSize, onSheet, onToProject, onClose }: {
   tool: Tool | null
   undoCount: number
   onUndo: () => void
   onPick: (t: Tool) => void
   onCalc: () => void
+  // Null until migration 040 has run, or when the project has no recipe.
+  onCharts: (() => void) | null
   // Null when the project has no size to mark.
   sizeLabel: string | null
   sizeMarksOn: boolean
@@ -1497,6 +1539,13 @@ function ToolMenu({ tool, undoCount, onUndo, onPick, onCalc, sizeLabel, sizeMark
         <span className="w-5 text-center text-lg leading-none">±</span>
         <span className="flex-1">Øke/felle-kalkulator</span>
       </button>
+
+      {onCharts && (
+        <button onClick={onCharts} className={`${row} border-t border-stone-200`}>
+          <IconChart />
+          <span className="flex-1">Diagrammer</span>
+        </button>
+      )}
 
       {sizeLabel !== null && (
         <button onClick={onToggleSize} aria-pressed={sizeMarksOn} className={`${row} border-t border-stone-200`}>
@@ -1630,6 +1679,9 @@ function IconSizeMark() {
       <path d="M8 12h8" />
     </svg>
   )
+}
+function IconChart() {
+  return <svg {...iconProps}><rect x="4" y="4" width="16" height="16" rx="1.5" /><path d="M4 9.5h16" /><path d="M4 14.5h16" /><path d="M9.5 4v16" /><path d="M14.5 4v16" /></svg>
 }
 function IconUndo() {
   return <svg {...iconProps}><path d="M9 14L4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 010 11H11" /></svg>

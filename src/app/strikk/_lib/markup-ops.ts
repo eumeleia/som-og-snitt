@@ -33,6 +33,17 @@ export interface CounterNote {
   note: string
 }
 
+// A chart (strikk_chart) linked to a counter in one project. The chart row is counter value
+// − start + 1 (chart-rows.ts). flat: knitted back and forth, so even rows start at the left.
+export interface ChartLink {
+  id: string
+  chart_id: string
+  counter_id: string
+  start: number
+  repeat: boolean
+  flat: boolean
+}
+
 // How many step ids each counter remembers. A retry only arrives after a lost response,
 // long before this many newer steps could have landed on the same counter.
 const APPLIED_LIMIT = 200
@@ -57,18 +68,24 @@ export type Op =
   | { type: 'note_add'; note: CounterNote }
   | { type: 'note_edit'; id: string; row_number: number; note: string }
   | { type: 'note_delete'; id: string }
+  // Adds the link, or replaces the one with the same id.
+  | { type: 'chart_link_set'; link: ChartLink }
+  | { type: 'chart_link_delete'; id: string }
 
 export interface DocState {
   strokes: Stroke[]
   counters: Counter[]
   // Missing in a state from before row notes (and from a server without the note table).
   notes?: CounterNote[]
+  // Missing in a state from before chart links (and from a server without the column).
+  links?: ChartLink[]
 }
 
 export function applyOps(state: DocState, ops: Op[]): DocState {
   let strokes = state.strokes
   let counters = state.counters
   let notes = state.notes ?? []
+  let links = state.links ?? []
   for (const op of ops) {
     switch (op.type) {
       case 'stroke_add':
@@ -130,10 +147,25 @@ export function applyOps(state: DocState, ops: Op[]): DocState {
       case 'note_delete':
         notes = notes.filter(n => n.id !== op.id)
         break
+      case 'chart_link_set': {
+        const i = links.findIndex(l => l.id === op.link.id)
+        links = i === -1 ? [...links, op.link] : [...links.slice(0, i), op.link, ...links.slice(i + 1)]
+        break
+      }
+      case 'chart_link_delete':
+        links = links.filter(l => l.id !== op.id)
+        break
     }
   }
-  // A state without notes (the jsonb row, older stored projects) keeps its shape.
-  return state.notes === undefined && notes.length === 0 ? { strokes, counters } : { strokes, counters, notes }
+  // A state without notes or links (the jsonb row, older stored projects) keeps its shape.
+  const out: DocState = { strokes, counters }
+  if (state.notes !== undefined || notes.length > 0) out.notes = notes
+  if (state.links !== undefined || links.length > 0) out.links = links
+  return out
+}
+
+export function isChartLinkOp(op: Op): boolean {
+  return op.type === 'chart_link_set' || op.type === 'chart_link_delete'
 }
 
 // The counter is on its target row: exactly the target, not before and not after.

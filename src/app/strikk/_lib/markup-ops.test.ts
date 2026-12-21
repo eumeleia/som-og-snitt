@@ -129,3 +129,26 @@ describe('row notes and target row', () => {
     expect(s.notes?.map(n => n.id)).toEqual(['b'])
   })
 })
+
+describe('chart links', () => {
+  const link = { id: 'l1', chart_id: 'ch1', counter_id: 'c1', start: 37, repeat: false, flat: false }
+
+  it('adds a link, replaces it on the same id, and a retried set changes nothing', () => {
+    let s = applyOps(empty, [{ type: 'chart_link_set', link }])
+    expect(s.links).toEqual([link])
+    s = applyOps(s, [{ type: 'chart_link_set', link: { ...link, start: 40, repeat: true } }])
+    expect(s.links).toEqual([{ ...link, start: 40, repeat: true }])
+    expect(applyOps(s, [{ type: 'chart_link_set', link: { ...link, start: 40, repeat: true } }])).toEqual(s)
+  })
+
+  it('deletes a link, also when it is already gone', () => {
+    const s = applyOps({ ...empty, links: [link] }, [{ type: 'chart_link_delete', id: 'l1' }])
+    expect(s.links).toEqual([])
+    expect(applyOps(s, [{ type: 'chart_link_delete', id: 'l1' }])).toEqual(s)
+  })
+
+  it('keeps the shape of a state from before links', () => {
+    expect(applyOps(empty, [{ type: 'stroke_add', stroke: stroke('a') }])).not.toHaveProperty('links')
+    expect(applyOps({ ...empty, links: [] }, [])).toHaveProperty('links', [])
+  })
+})

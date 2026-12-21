@@ -9,6 +9,7 @@ import type { Project } from './projects'
 import type { StoredRecipe } from './extraction'
 import type { YarnRow } from './yarns'
 import type { ComboRow, SwatchRow } from './combos'
+import type { ChartFrame } from './charts'
 
 export interface RecipeInfo {
   title: string | null
@@ -26,6 +27,8 @@ export interface ProjectBundle {
   yarns: YarnRow[]
   combos: ComboRow[]
   swatches: SwatchRow[]
+  // The recipe's charts (migration 040). Missing in a copy stored before charts.
+  charts?: ChartFrame[]
 }
 
 export interface StoredBundle extends ProjectBundle { projectId: string; savedAt: string }

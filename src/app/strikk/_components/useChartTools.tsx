@@ -1,0 +1,229 @@
+'use client'
+
+// Diagrammer in the project's PDF view: the recipe's chart frames (saved through the charts
+// route, which needs a network) and this project's links to counters (ops in the save
+// queue, which work without one). Kept out of ProjectView, which only wires it up.
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { chartPosition, positionText } from '../_lib/chart-rows'
+import { nextLabel, sortCharts, type ChartFrame, type FrameRect } from '../_lib/charts'
+import type { ChartLink, Counter, Op } from '../_lib/markup-ops'
+import type { ChartItem } from './ChartLayer'
+import { ChartEditPanel, ChartLinkSheet, ChartsSheet, type LinkChoice } from './ChartSheets'
+
+const DEFAULT_ROWS = 10
+const OFFLINE_TEXT = 'Krever nett. Diagrammet er ikke lagret.'
+
+interface Edit {
+  id: string
+  isNew: boolean
+  label: string
+  rows: number
+  page: number | null
+  rect: FrameRect | null
+}
+
+type Sheet = { kind: 'list' } | { kind: 'link'; chartId: string; then: 'show' | 'none' }
+
+export function useOnline() {
+  const [online, setOnline] = useState(true)
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine)
+    update()
+    window.addEventListener('online', update)
+    window.addEventListener('offline', update)
+    return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update) }
+  }, [])
+  return online
+}
+
+// Scrolls the PDF so the frame is in the middle of the screen.
+export function showChartInPdf(c: Pick<ChartFrame, 'page' | 'y' | 'h'>) {
+  const el = document.querySelector<HTMLElement>(`[data-page="${c.page}"]`)
+  if (!el) return
+  const r = el.getBoundingClientRect()
+  const vv = window.visualViewport
+  const visible = vv ? vv.height : window.innerHeight
+  window.scrollTo({ top: Math.max(0, window.scrollY + r.top + (c.y + c.h / 2) * r.height - visible / 2) })
+}
+
+async function send(oppskriftId: string, method: 'POST' | 'DELETE', body: unknown): Promise<ChartFrame[]> {
+  if (!navigator.onLine) throw new Error(OFFLINE_TEXT)
+  let res: Response
+  try {
+    res = await fetch(`/api/strikk/oppskrifter/${oppskriftId}/charts`, {
+      method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    })
+  } catch {
+    throw new Error(OFFLINE_TEXT)
+  }
+  const j = await res.json().catch(() => ({})) as { charts?: ChartFrame[]; error?: string }
+  if (!res.ok || !j.charts) throw new Error(j.error ?? `Lagring feilet (${res.status})`)
+  return j.charts
+}
+
+export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, pdfSha, pageCount, counters, links, change, onOpenLinked }: {
+  oppskriftId: string | null
+  // Migration 040 has run and the project has a recipe.
+  enabled: boolean
+  charts: ChartFrame[]
+  onChartsChanged: (list: ChartFrame[]) => void
+  pdfSha: string | null
+  pageCount: number
+  counters: Counter[]
+  links: ChartLink[]
+  change: (ops: Op[]) => void
+  // Opening a chart that is linked in this project. Default: show it in the PDF.
+  onOpenLinked?: (chart: ChartFrame) => void
+}) {
+  const online = useOnline()
+  const [sheet, setSheet] = useState<Sheet | null>(null)
+  const [edit, setEdit] = useState<Edit | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [panelHeight, setPanelHeight] = useState(0)
+  const sorted = useMemo(() => sortCharts(charts), [charts])
+  const linkOf = useCallback((chartId: string) => links.find(l => l.chart_id === chartId) ?? null, [links])
+
+  const pageCharts = useMemo(() => {
+    const byPage = new Map<number, ChartItem[]>()
+    if (!enabled || pdfSha === null) return byPage
+    for (const c of sorted) {
+      if (c.pdf_sha256 !== pdfSha || c.id === edit?.id) continue
+      const link = linkOf(c.id)
+      const counter = link ? counters.find(k => k.id === link.counter_id) : undefined
+      const pos = link ? chartPosition(link, counter?.value, c.rows) : null
+      const text = `${c.label} · ${pos ? positionText(pos, counter?.name || 'Bol') : `${c.rows} rader`}`
+      const item: ChartItem = { id: c.id, frame: { x: c.x, y: c.y, w: c.w, h: c.h }, rows: c.rows, text, pos }
+      const list = byPage.get(c.page)
+      if (list) list.push(item)
+      else byPage.set(c.page, [item])
+    }
+    return byPage
+  }, [enabled, pdfSha, sorted, edit?.id, linkOf, counters])
+
+  function open(c: ChartFrame) {
+    setSheet(null)
+    const link = linkOf(c.id)
+    // Not linked here yet, or linked to a counter that is deleted: choose first.
+    if (!link || !counters.some(k => k.id === link.counter_id)) { setSheet({ kind: 'link', chartId: c.id, then: 'show' }); return }
+    if (onOpenLinked) onOpenLinked(c)
+    else requestAnimationFrame(() => showChartInPdf(c))
+  }
+
+  // From the label in the PDF: linked to a counter that is still there → open; else choose.
+  const onChartTap = useCallback((id: string) => {
+    const c = charts.find(x => x.id === id)
+    if (!c) return
+    const link = linkOf(id)
+    if (link && counters.some(k => k.id === link.counter_id) && onOpenLinked) onOpenLinked(c)
+    else setSheet({ kind: 'link', chartId: id, then: 'none' })
+  }, [charts, linkOf, counters, onOpenLinked])
+
+  function startNew() {
+    setSheet(null)
+    setError(null)
+    setEdit({ id: crypto.randomUUID(), isNew: true, label: nextLabel(charts.map(c => c.label)), rows: DEFAULT_ROWS, page: null, rect: null })
+  }
+
+  function startEdit(c: ChartFrame) {
+    setSheet(null)
+    setError(null)
+    // A chart from another version of the PDF starts from its old place, if that page is there.
+    const onPage = c.page <= pageCount
+    setEdit({ id: c.id, isNew: false, label: c.label, rows: c.rows, page: onPage ? c.page : null, rect: onPage ? { x: c.x, y: c.y, w: c.w, h: c.h } : null })
+    if (onPage) requestAnimationFrame(() => showChartInPdf(c))
+  }
+
+  async function saveEdit() {
+    if (!edit || !oppskriftId || edit.page === null || !edit.rect) return
+    if (!pdfSha) { setError('PDF-en er ikke klar ennå.'); return }
+    setBusy(true)
+    setError(null)
+    try {
+      const list = await send(oppskriftId, 'POST', {
+        id: edit.id, label: edit.label.trim(), page: edit.page, rows: edit.rows, pdf_sha256: pdfSha,
+        x: edit.rect.x, y: edit.rect.y, w: edit.rect.w, h: edit.rect.h,
+      })
+      onChartsChanged(list)
+      setEdit(null)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Klarte ikke lagre')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function remove(c: ChartFrame) {
+    if (!oppskriftId) return
+    if (!window.confirm(`Slette «${c.label}»? Diagrammet forsvinner fra alle prosjekter med denne oppskriften.`)) return
+    setError(null)
+    try {
+      onChartsChanged(await send(oppskriftId, 'DELETE', { chartId: c.id }))
+      const link = linkOf(c.id)
+      if (link) change([{ type: 'chart_link_delete', id: link.id }])
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Klarte ikke slette')
+    }
+  }
+
+  function saveLink(chart: ChartFrame, choice: LinkChoice, then: 'show' | 'none') {
+    const ops: Op[] = []
+    let counterId = choice.counterId
+    if (counterId === 'new') {
+      counterId = crypto.randomUUID()
+      ops.push({ type: 'counter_add', counter: { id: counterId, name: chart.label, total: null, value: 0 } })
+    }
+    const old = linkOf(chart.id)
+    ops.push({
+      type: 'chart_link_set',
+      link: { id: old?.id ?? crypto.randomUUID(), chart_id: chart.id, counter_id: counterId, start: choice.start, repeat: choice.repeat, flat: choice.flat },
+    })
+    change(ops)
+    setSheet(null)
+    if (then === 'show') requestAnimationFrame(() => showChartInPdf(chart))
+  }
+
+  const onFrame = useCallback((page: number | null, rect: FrameRect | null) => {
+    setEdit(e => (e ? { ...e, page, rect } : e))
+  }, [])
+
+  const linkChart = sheet?.kind === 'link' ? charts.find(c => c.id === sheet.chartId) ?? null : null
+  const ui = (
+    <>
+      {sheet?.kind === 'list' && (
+        <ChartsSheet charts={sorted} pdfSha={pdfSha} online={online} error={error}
+          onOpen={open} onEdit={startEdit} onDelete={c => { void remove(c) }} onNew={startNew}
+          onClose={() => setSheet(null)} />
+      )}
+      {sheet?.kind === 'link' && linkChart && (
+        <ChartLinkSheet key={linkChart.id} chart={linkChart} counters={counters} link={linkOf(linkChart.id)}
+          onSave={choice => saveLink(linkChart, choice, sheet.then)} onClose={() => setSheet(null)} />
+      )}
+      {edit && (
+        <ChartEditPanel isNew={edit.isNew} label={edit.label} rows={edit.rows} hasFrame={edit.rect !== null}
+          busy={busy} error={error}
+          onLabel={label => setEdit(e => (e ? { ...e, label } : e))}
+          onRows={rows => setEdit(e => (e ? { ...e, rows } : e))}
+          onSave={() => { void saveEdit() }}
+          onCancel={() => { setEdit(null); setError(null) }}
+          onHeight={setPanelHeight} />
+      )}
+    </>
+  )
+
+  return {
+    enabled,
+    editing: edit !== null,
+    // Something of Diagrammer is open, so the top bar stays.
+    open: sheet !== null || edit !== null,
+    pageCharts,
+    onChartTap,
+    frameEdit: edit ? { page: edit.page, rect: edit.rect, rows: edit.rows } : null,
+    onFrame,
+    panelHeight: edit ? panelHeight : 0,
+    openList: () => { setError(null); setSheet({ kind: 'list' }) },
+    close: () => setSheet(null),
+    linkOf,
+    ui,
+  }
+}

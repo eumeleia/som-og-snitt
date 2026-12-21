@@ -4,6 +4,7 @@ import { supabase } from '@/lib/supabase'
 import { EXTRACTION_SELECT, type StoredRecipe } from './extraction'
 import { PROJECT_SELECT, type Project } from './projects'
 import { loadCounters } from './counter-store'
+import { loadChartLinks, loadCharts } from './chart-store'
 import { COMBO_SELECT, SWATCH_SELECT, type ComboRow, type SwatchRow } from './combos'
 import type { YarnRow } from './yarns'
 import { downloadPdf } from './drive'
@@ -32,9 +33,10 @@ export async function fetchCatalog(): Promise<Catalog> {
 export async function fetchProjectBundle(id: string, catalog: Promise<Catalog> = fetchCatalog()): Promise<ProjectBundle> {
   // Rejections are seen at the await below; this keeps an early one from going unhandled.
   catalog.catch(() => undefined)
-  const [{ data: p, error: pErr }, fromTables] = await Promise.all([
+  const [{ data: p, error: pErr }, fromTables, links] = await Promise.all([
     supabase.from('strikk_project').select(PROJECT_SELECT).eq('id', id).maybeSingle(),
     loadCounters(supabase, id),
+    loadChartLinks(supabase, id),
   ])
   if (pErr) throw new Error(pErr.message)
   if (!p) throw new ProjectMissingError('Fant ikke prosjektet. Det kan være slettet.')
@@ -44,13 +46,20 @@ export async function fetchProjectBundle(id: string, catalog: Promise<Catalog> =
     project.counter_notes = fromTables.notes
     project.counter_tables = true
   }
+  if (links) {
+    project.chart_links = links
+    project.charts_enabled = true
+  }
   let recipe: ProjectBundle['recipe'] = null
   let stored: StoredRecipe | null = null
+  let charts: ProjectBundle['charts'] = []
   if (project.oppskrift_id) {
-    const [{ data: r, error: rErr }, { data: thumb }] = await Promise.all([
+    const [{ data: r, error: rErr }, { data: thumb }, chartRows] = await Promise.all([
       supabase.from('strikk_oppskrift').select(EXTRACTION_SELECT).eq('id', project.oppskrift_id).maybeSingle(),
       supabase.from('strikk_oppskrift').select('thumbnail_path, thumbnail_at').eq('id', project.oppskrift_id).maybeSingle(),
+      links ? loadCharts(supabase, project.oppskrift_id) : Promise.resolve(null),
     ])
+    charts = chartRows ?? []
     if (rErr) throw new Error(rErr.message)
     if (r) {
       stored = r as unknown as StoredRecipe
@@ -60,7 +69,7 @@ export async function fetchProjectBundle(id: string, catalog: Promise<Catalog> =
       }
     }
   }
-  return { project, recipe, stored, ...(await catalog) }
+  return { project, recipe, stored, charts, ...(await catalog) }
 }
 
 async function listInProgress(): Promise<string[]> {

@@ -32,6 +32,10 @@ export interface Project {
   // counters holds the rows from the table instead of the old jsonb.
   counter_notes?: unknown[]
   counter_tables?: boolean
+  // From migration 040, read apart from PROJECT_SELECT so the project still loads before it
+  // has run; charts_enabled is then true. Same ChartLink shape markup-ops.ts works on.
+  chart_links?: unknown[]
+  charts_enabled?: boolean
   version: number
   created_at: string
   updated_at: string

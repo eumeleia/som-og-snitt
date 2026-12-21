@@ -29,6 +29,7 @@ const CHILDREN: Record<StrikkKind, { table: string; key: string }[]> = {
     { table: 'strikk_extraction_correction', key: 'oppskrift_id' },
     { table: 'strikk_folder_recipe', key: 'oppskrift_id' },
     { table: 'strikk_wish', key: 'oppskrift_id' },
+    { table: 'strikk_chart', key: 'oppskrift_id' },
   ],
   strikk_project: [
     { table: 'strikk_project_yarn', key: 'project_id' },

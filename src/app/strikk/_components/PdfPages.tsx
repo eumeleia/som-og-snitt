@@ -5,6 +5,8 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import type { Stroke, Tool } from '../_lib/markup-ops'
 import { eraseCircle } from '../_lib/erase'
 import type { Rect } from '../_lib/size-marks'
+import { bigEnough, cornerAt, frameFromDrag, moveCorner, type Corner, type FrameRect } from '../_lib/charts'
+import ChartLayer, { type ChartItem, type FrameEdit } from './ChartLayer'
 import { placeAt } from './readingPosition'
 import { usePdfRendering } from './usePdfRendering'
 
@@ -12,6 +14,8 @@ const TAG = '[strikk-markup] render'
 // Eraser radius on screen, in CSS px at 100 % zoom; converted to page units per event so
 // the eraser is the same size on screen at any zoom or page width.
 const ERASER_PX = 20
+// How near a frame corner a finger must land to drag it, in screen px.
+const CORNER_PX = 28
 const MIN_POINT_DIST = 0.0015
 const VB = 1000
 
@@ -35,7 +39,8 @@ interface Props {
   initialPage?: number
   initialOffset?: number
   onPlaced?: () => void
-  tool: Tool | null
+  // 'frame': one finger drags a chart frame (or one of its corners) instead of drawing.
+  tool: Tool | 'frame' | null
   color: string
   width: number
   jsTwoFingerScroll: boolean
@@ -47,6 +52,12 @@ interface Props {
   // One eraser drag, which may cut several strokes: one call, so it is one undo step.
   onStrokeSplits: (splits: { id: string; parts: Stroke[] }[]) => void
   onDrawStart: () => void
+  // Charts drawn over the pages, by page.
+  charts?: Map<number, ChartItem[]>
+  onChartTap?: (chartId: string) => void
+  // The frame being marked (tool 'frame'); page is null until one is drawn.
+  frameEdit?: { page: number | null; rect: FrameRect | null; rows: number } | null
+  onFrame?: (page: number | null, rect: FrameRect | null) => void
 }
 
 function pathFor(points: number[], aspect: number): string {
@@ -64,10 +75,17 @@ function pathFor(points: number[], aspect: number): string {
   return d + `L${f(x(n - 1))} ${f(y(n - 1))}`
 }
 
+// The charts are worked out again on every counter step; only a page whose band, label or
+// frame moved draws again. A handful of small items, so comparing their JSON is cheap.
+function sameCharts(a: ChartItem[] | undefined, b: ChartItem[] | undefined) {
+  return a === b || (!!a && !!b && JSON.stringify(a) === JSON.stringify(b))
+}
+
 // Strokes are regrouped on every change, so compare element-wise: a stroke on one page
 // must not re-render every other page.
 function samePageProps(a: PageProps, b: PageProps) {
   return a.num === b.num && a.size === b.size && a.register === b.register && a.marks === b.marks && a.current === b.current &&
+    sameCharts(a.charts, b.charts) && a.edit === b.edit && a.onChartTap === b.onChartTap &&
     a.strokes.length === b.strokes.length && a.strokes.every((s, i) => s === b.strokes[i])
 }
 
@@ -78,10 +96,13 @@ interface PageProps {
   marks: Rect[] | undefined
   current: boolean
   register: (num: number, el: HTMLDivElement | null) => void
+  charts: ChartItem[] | undefined
+  edit: FrameEdit | null
+  onChartTap: (chartId: string) => void
 }
 
 const Page = memo(function Page({
-  num, size, strokes, marks, current, register,
+  num, size, strokes, marks, current, register, charts, edit, onChartTap,
 }: PageProps) {
   const aspect = size.height / size.width
   const viewBox = `0 0 ${VB} ${VB * aspect}`
@@ -118,6 +139,7 @@ const Page = memo(function Page({
             strokeWidth={s.width * VB} strokeLinecap="round" strokeLinejoin="round" />
         ))}
       </svg>
+      {(charts || edit) && <ChartLayer aspect={aspect} items={charts ?? NO_CHARTS} edit={edit} onTap={onChartTap} />}
       <svg data-live-svg viewBox={viewBox} className="absolute inset-0 w-full h-full pointer-events-none">
         <path data-live-path fill="none" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
@@ -142,14 +164,29 @@ interface Drawing {
   last: { x: number; y: number } | null
 }
 
+// One finger marking a chart frame: a new frame from anchor, or one corner of the frame.
+// prev is put back if the drag is given up.
+interface Framing {
+  pointerId: number
+  page: number
+  el: HTMLElement
+  anchor: { x: number; y: number }
+  corner: Corner | null
+  start: FrameRect | null
+  prev: { page: number | null; rect: FrameRect | null }
+  moved: boolean
+}
+
 export default function PdfPages({
   doc, sizes, strokes, sizeMarks, currentPage, initialPage, initialOffset = 0, onPlaced, tool, color, width, jsTwoFingerScroll, bottomPadding,
   topPadding = 'env(safe-area-inset-top)', onPageRender, onStrokeAdd, onStrokeSplits, onDrawStart,
+  charts, onChartTap, frameEdit = null, onFrame,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const pageEls = useRef(new Map<number, HTMLDivElement>())
   const pointers = useRef(new Map<number, { x: number; y: number }>())
   const drawing = useRef<Drawing | null>(null)
+  const framing = useRef<Framing | null>(null)
   // What the eraser has removed during the current drag, shown before it is committed.
   const [erasePreview, setErasePreview] = useState<Map<string, Stroke[]> | null>(null)
   const shown = useMemo(
@@ -159,10 +196,16 @@ export default function PdfPages({
   const byPage = useMemo(() => groupByPage(shown), [shown])
 
   // Pointer handlers read the latest props through this ref instead of re-binding.
-  const latest = useRef({ strokes, tool, color, width, jsTwoFingerScroll, onStrokeAdd, onStrokeSplits, onDrawStart })
+  const latest = useRef({ strokes, tool, color, width, jsTwoFingerScroll, onStrokeAdd, onStrokeSplits, onDrawStart, frameEdit, onFrame, onChartTap })
   useLayoutEffect(() => {
-    latest.current = { strokes, tool, color, width, jsTwoFingerScroll, onStrokeAdd, onStrokeSplits, onDrawStart }
+    latest.current = { strokes, tool, color, width, jsTwoFingerScroll, onStrokeAdd, onStrokeSplits, onDrawStart, frameEdit, onFrame, onChartTap }
   })
+  // Stable for the memoised pages; the latest handler is read when tapped.
+  const chartTap = useCallback((id: string) => latest.current.onChartTap?.(id), [])
+  const editPage = frameEdit?.page ?? null
+  const editRect = frameEdit?.rect ?? null
+  const editRows = frameEdit?.rows ?? 0
+  const edit = useMemo<FrameEdit | null>(() => (editPage !== null ? { rect: editRect, rows: editRows } : null), [editPage, editRect, editRows])
 
   const register = useCallback((num: number, el: HTMLDivElement | null) => {
     if (el) pageEls.current.set(num, el)
@@ -263,17 +306,61 @@ export default function PdfPages({
     return { x: x / n, y: y / n }
   }
 
+  // ---- Chart frame ----
+  function framePoint(el: HTMLElement, clientX: number, clientY: number) {
+    const r = el.getBoundingClientRect()
+    return { x: (clientX - r.left) / r.width, y: (clientY - r.top) / r.height }
+  }
+
+  function abortFrame() {
+    const f = framing.current
+    framing.current = null
+    if (f?.moved) latest.current.onFrame?.(f.prev.page, f.prev.rect)
+  }
+
+  function startFrame(e: React.PointerEvent<HTMLDivElement>, pageEl: HTMLElement) {
+    const page = Number(pageEl.dataset.page)
+    const p = framePoint(pageEl, e.clientX, e.clientY)
+    const cur = latest.current.frameEdit
+    const r = pageEl.getBoundingClientRect()
+    const tol = CORNER_PX / (window.visualViewport?.scale ?? 1)
+    const corner = cur?.page === page && cur.rect ? cornerAt(cur.rect, p, tol / r.width, tol / r.height) : null
+    try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* pointer already gone */ }
+    framing.current = {
+      pointerId: e.pointerId, page, el: pageEl, anchor: p, corner,
+      start: corner ? cur!.rect : null, prev: { page: cur?.page ?? null, rect: cur?.rect ?? null }, moved: false,
+    }
+  }
+
+  function moveFrame(f: Framing, clientX: number, clientY: number) {
+    const p = framePoint(f.el, clientX, clientY)
+    f.moved = true
+    latest.current.onFrame?.(f.page, f.corner && f.start ? moveCorner(f.start, f.corner, p) : frameFromDrag(f.anchor, p))
+  }
+
+  function endFrame(f: Framing, clientX: number, clientY: number) {
+    framing.current = null
+    if (!f.moved) return
+    const p = framePoint(f.el, clientX, clientY)
+    const rect = f.corner && f.start ? moveCorner(f.start, f.corner, p) : frameFromDrag(f.anchor, p)
+    // A frame too small to hold a row is a slip of the finger: the frame before stays.
+    if (bigEnough(rect)) latest.current.onFrame?.(f.page, rect)
+    else latest.current.onFrame?.(f.prev.page, f.prev.rect)
+  }
+
   function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {
     if (!latest.current.tool) return
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
     // A second finger means scroll/zoom: throw away whatever the first finger began.
     if (pointers.current.size > 1) {
       abortStroke()
+      abortFrame()
       return
     }
     const pageEl = (e.target as Element).closest('[data-page]') as HTMLElement | null
     if (!pageEl) return
     latest.current.onDrawStart()
+    if (latest.current.tool === 'frame') { startFrame(e, pageEl); return }
     // Capture keeps moves coming when the finger leaves the page; drawing works without it.
     try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* pointer already gone */ }
     const d: Drawing = {
@@ -305,6 +392,8 @@ export default function PdfPages({
       return
     }
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
+    const f = framing.current
+    if (f && f.pointerId === e.pointerId) { moveFrame(f, e.clientX, e.clientY); return }
     const d = drawing.current
     if (!d || d.pointerId !== e.pointerId) return
     const events = e.nativeEvent.getCoalescedEvents?.() ?? []
@@ -315,6 +404,8 @@ export default function PdfPages({
 
   function onPointerUp(e: React.PointerEvent<HTMLDivElement>) {
     pointers.current.delete(e.pointerId)
+    const f = framing.current
+    if (f && f.pointerId === e.pointerId) { endFrame(f, e.clientX, e.clientY); return }
     const d = drawing.current
     if (!d || d.pointerId !== e.pointerId) return
     drawing.current = null
@@ -334,6 +425,7 @@ export default function PdfPages({
   function onPointerCancel(e: React.PointerEvent<HTMLDivElement>) {
     pointers.current.delete(e.pointerId)
     if (drawing.current?.pointerId === e.pointerId) abortStroke()
+    if (framing.current?.pointerId === e.pointerId) abortFrame()
   }
 
   return (
@@ -364,6 +456,9 @@ export default function PdfPages({
           marks={sizeMarks?.get(i + 1)}
           current={currentPage === i + 1}
           register={register}
+          charts={charts?.get(i + 1)}
+          edit={editPage === i + 1 ? edit : null}
+          onChartTap={chartTap}
         />
       ))}
     </div>
@@ -380,3 +475,4 @@ function groupByPage(all: Stroke[]): Map<number, Stroke[]> {
   return byPage
 }
 const EMPTY: Stroke[] = []
+const NO_CHARTS: ChartItem[] = []
