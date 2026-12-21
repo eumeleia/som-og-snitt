@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { checkRowNumbers, findGrid, type Box, type Grid, type Numeral, type Pixels } from './chart-grid'
+import { checkRowNumbers, findGrid, gridRegion, pageHasGrid, pageToRegion, regionToPage, type Box, type Grid, type Numeral, type Pixels } from './chart-grid'
 
 // ---- A small drawing kit: the test images are drawn here, not taken from recipes ----
 
@@ -230,5 +230,93 @@ describe('checkRowNumbers', () => {
   it('gives null with too few numbers beside the grid', () => {
     expect(checkRowNumbers([at(5)], g)).toBeNull()
     expect(checkRowNumbers([{ value: 3, x: 10, y: 100 }, { value: 4, x: 10, y: 90 }], g)).toBeNull()
+  })
+})
+
+// ---- Whole pages ----
+
+// A line of width w from (x0, y0) to (x1, y1), stamped in small steps.
+function line(img: ReturnType<typeof canvas>, x0: number, y0: number, x1: number, y1: number, w: number, c: RGB = BLACK) {
+  const n = Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 2)
+  for (let i = 0; i <= n; i++) {
+    const x = x0 + ((x1 - x0) * i) / n, y = y0 + ((y1 - y0) * i) / n
+    fill(img, x - w / 2, y - w / 2, x + w / 2, y + w / 2, c)
+  }
+}
+
+// Running text in a proportional style: words of random letters with uneven gaps, so the
+// letters do not line up in columns the way a monospaced font would.
+function prose(img: ReturnType<typeof canvas>, x0: number, y0: number, x1: number, y1: number, seed: number) {
+  const rnd = random(seed)
+  const letters = Object.keys(FONT)
+  for (let y = y0; y + 10 < y1; y += 15) {
+    let x = x0 + rnd() * 6
+    while (x < x1 - 40) {
+      const len = 2 + Math.floor(rnd() * 7)
+      for (let i = 0; i < len && x < x1 - 8; i++) {
+        text(img, x, y, letters[Math.floor(rnd() * letters.length)], 2)
+        x += 6 + Math.floor(rnd() * 3) + (rnd() < 0.3 ? 1 : 0)
+      }
+      x += 5 + rnd() * 4
+    }
+  }
+}
+
+describe('pageHasGrid', () => {
+  const page = () => canvas(707, 1000)
+
+  it('finds a chart on a page of text', () => {
+    const img = page()
+    prose(img, 60, 60, 650, 380, 1)
+    grid(img, { x: 120.5, y: 420.5, cols: 30, rows: 24, cw: 10, ch: 10 })
+    prose(img, 60, 700, 650, 950, 2)
+    expect(pageHasGrid(img).grid).toBe(true)
+  })
+
+  it('finds coloured cells without lines', () => {
+    const img = page()
+    const rnd = random(9)
+    const pal: RGB[] = [[200, 60, 60], [60, 120, 200], [240, 200, 60]]
+    for (let r = 0; r < 26; r++) for (let c = 0; c < 34; c++) fill(img, 100 + c * 12, 300 + r * 12, 100 + (c + 1) * 12, 300 + (r + 1) * 12, pal[Math.floor(rnd() * 3)])
+    expect(pageHasGrid(img).grid).toBe(true)
+  })
+
+  it('finds a chart photographed 3° askew', () => {
+    const img = page()
+    const a = (3 * Math.PI) / 180, cos = Math.cos(a), sin = Math.sin(a)
+    const at = (gx: number, gy: number) => [150 + gx * 11 * cos - gy * 11 * sin, 300 + gx * 11 * sin + gy * 11 * cos]
+    for (let r = 0; r <= 30; r++) { const [x0, y0] = at(0, r), [x1, y1] = at(36, r); line(img, x0, y0, x1, y1, 1.2, [70, 70, 70]) }
+    for (let c = 0; c <= 36; c++) { const [x0, y0] = at(c, 0), [x1, y1] = at(c, 30); line(img, x0, y0, x1, y1, 1.2, [70, 70, 70]) }
+    expect(pageHasGrid(img).grid).toBe(true)
+  })
+
+  it('leaves out a page of text and a page with a photo', () => {
+    const textPage = page()
+    prose(textPage, 60, 60, 650, 950, 3)
+    expect(pageHasGrid(textPage).grid).toBe(false)
+    const photo = page()
+    const rnd = random(11)
+    for (let i = 0; i < 4000; i++) {
+      const x = 80 + rnd() * 520, y = 200 + rnd() * 520, s = 2 + rnd() * 14, v = rnd() * 255
+      fill(photo, x, y, x + s, y + s * (0.5 + rnd()), [v, v * 0.9, v * 0.8])
+    }
+    expect(pageHasGrid(photo).grid).toBe(false)
+  })
+})
+
+describe('gridRegion', () => {
+  const size = { width: 595, height: 842 }
+  it('draws a margin of at least 24 points, kept on the page', () => {
+    const r = gridRegion({ x: 0.02, y: 0.5, w: 0.1, h: 0.05 }, size)
+    expect(r.x).toBe(0)
+    expect(r.y).toBeCloseTo(0.5 - 24 / 842)
+    expect(r.y + r.h).toBeCloseTo(0.55 + 24 / 842)
+  })
+  it('turns pixels of the region into page fractions and back', () => {
+    const region = { x: 0.1, y: 0.2, w: 0.5, h: 0.4 }
+    const b = { x: 0.15, y: 0.3, w: 0.2, h: 0.1 }
+    const px = pageToRegion(b, region, 2.5, size)
+    const back = regionToPage(px, region, 2.5, size)
+    for (const k of ['x', 'y', 'w', 'h'] as const) expect(back[k]).toBeCloseTo(b[k], 12)
   })
 })

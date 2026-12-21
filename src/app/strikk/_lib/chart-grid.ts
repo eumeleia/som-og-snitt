@@ -359,3 +359,101 @@ export function checkRowNumbers(numbers: Numeral[], g: Grid): RowNumberCheck | n
   }
   return { agree: true, top }
 }
+
+// ---- Whole pages: is there a grid on it? ----
+
+// A page is a candidate when, somewhere on it, lines repeat at an even spacing both down and
+// across. Looked for in narrow strips, so a chart photographed a little askew still counts
+// (over a strip 80 px wide a line at 3° moves 4 px). Lenient by design: a table or a grid
+// that is not a chart may count; the reader sorts them out. Lines of text repeat down the
+// page but not across it, so a page of text does not count.
+const STRIP = 80
+const STRIP_LEN = 240
+const STRIP_STEP = 40
+const MIN_PERIODS = 6
+const PAGE_ACF = 0.3
+// Only stretches of line this long count: the strokes of letters and the specks of a photo
+// are shorter, the lines of a grid and the borders of coloured cells longer. A line at 3°
+// still runs about 19 px along one pixel row.
+const PAGE_RUN = 14
+
+export interface PageGrid { grid: boolean; score: number; at: { x: number; y: number } | null }
+
+// How clearly the strip's lines repeat (the autocorrelation at their spacing), or 0. The
+// repeat must hold at twice the spacing too, which chance alignments do not.
+function stripRepeat(ax: Axis, along: number, cross: number): number {
+  const prof = new Float64Array(STRIP_LEN)
+  for (let i = 0; i < STRIP_LEN; i++) {
+    let total = 0, cur = 0, gap = 0
+    for (let c = cross; c <= cross + STRIP; c++) {
+      if (c < cross + STRIP && ax.at(along + i, c)) { cur += 1 + (cur > 0 ? gap : 0); gap = 0; continue }
+      if (cur > 0 && c < cross + STRIP && ++gap <= GAP) continue
+      if (cur >= PAGE_RUN) total += cur
+      cur = 0
+      gap = 0
+    }
+    prof[i] = total
+  }
+  const pitch = pitchOf(prof)
+  if (!pitch || pitch.p > STRIP_LEN / MIN_PERIODS) return 0
+  let mean = 0
+  for (const v of prof) mean += v
+  mean /= STRIP_LEN
+  const acf = (lag: number) => {
+    let s = 0, s0 = 0
+    for (let i = 0; i < STRIP_LEN; i++) {
+      const a = prof[i] - mean
+      s0 += a * a
+      if (i + lag < STRIP_LEN) s += a * (prof[i + lag] - mean)
+    }
+    return s0 ? s / s0 : 0
+  }
+  const twice = Math.max(acf(Math.floor(2 * pitch.p)), acf(Math.ceil(2 * pitch.p)))
+  return twice >= 0.5 * pitch.r ? pitch.r : 0
+}
+
+export function pageHasGrid(img: Pixels): PageGrid {
+  const e = edges(img)
+  const R = rowsAxis(e), C = colsAxis(e)
+  let best = 0
+  let at: { x: number; y: number } | null = null
+  // (x, y): the top left of a square of STRIP_LEN; lines across are looked for in a strip
+  // down its middle, lines down in a strip across its middle.
+  for (let y = 1; y + STRIP_LEN <= e.h; y += STRIP_STEP) {
+    for (let x = 1; x + STRIP_LEN <= e.w; x += STRIP_STEP) {
+      const mid = (STRIP_LEN - STRIP) / 2
+      const down = stripRepeat(R, y, x + mid)
+      if (down < PAGE_ACF) continue
+      const score = Math.min(down, stripRepeat(C, x, y + mid))
+      if (score > best) { best = score; at = { x: x + STRIP_LEN / 2, y: y + STRIP_LEN / 2 } }
+    }
+  }
+  return { grid: best >= PAGE_ACF, score: best, at: best >= PAGE_ACF ? at : null }
+}
+
+// ---- Looking for the grid around a frame: what to draw, and back to the page ----
+
+// The part of the page drawn around a frame (page fractions): the frame and a margin of
+// 24 points or a fifth of the frame, whichever is larger, so a grid reaching past a frame
+// dragged too small is drawn whole.
+export function gridRegion(box: Box, size: { width: number; height: number }): Box {
+  const mx = Math.max(24 / size.width, box.w * 0.2), my = Math.max(24 / size.height, box.h * 0.2)
+  const x = Math.max(0, box.x - mx), y = Math.max(0, box.y - my)
+  return { x, y, w: Math.min(1, box.x + box.w + mx) - x, h: Math.min(1, box.y + box.h + my) - y }
+}
+
+// A box in the pixels of the region drawn at `scale` px per point, as page fractions.
+export function regionToPage(b: Box, region: Box, scale: number, size: { width: number; height: number }): Box {
+  return {
+    x: region.x + b.x / (size.width * scale), y: region.y + b.y / (size.height * scale),
+    w: b.w / (size.width * scale), h: b.h / (size.height * scale),
+  }
+}
+
+// The other way: page fractions in the pixels of the region.
+export function pageToRegion(b: Box, region: Box, scale: number, size: { width: number; height: number }): Box {
+  return {
+    x: (b.x - region.x) * size.width * scale, y: (b.y - region.y) * size.height * scale,
+    w: b.w * size.width * scale, h: b.h * size.height * scale,
+  }
+}

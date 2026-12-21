@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { MIGRATION_040, MIGRATION_041, chartSchemaMissing, parseChart } from '@/app/strikk/_lib/charts'
-import { chartQuadExists, loadCharts } from '@/app/strikk/_lib/chart-store'
+import { chartQuadExists, chartSourceExists, loadCharts } from '@/app/strikk/_lib/chart-store'
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -23,7 +23,10 @@ export async function POST(req: NextRequest, ctx: RouteContext<'/api/strikk/opps
     // match its box (a save from an older copy of the app).
     const hasQuad = await chartQuadExists(supabaseAdmin)
     if (quad && !hasQuad) return NextResponse.json({ error: MIGRATION_041 }, { status: 409 })
-    const chart = hasQuad ? { ...rest, quad: quad ?? null } : rest
+    // A frame saved in the app is Maria's own from then on (migration 042), and settled;
+    // what the recipe says about it (note) stays.
+    const own = await chartSourceExists(supabaseAdmin) ? { source: 'manual' as const, review: null } : {}
+    const chart = { ...(hasQuad ? { ...rest, quad: quad ?? null } : rest), ...own }
     const { data: recipe, error: rErr } = await supabaseAdmin.from('strikk_oppskrift').select('id').eq('id', id).maybeSingle()
     if (rErr) return NextResponse.json({ error: `Klarte ikke lese oppskriften: ${rErr.message}` }, { status: 500 })
     if (!recipe) return NextResponse.json({ error: 'Fant ikke oppskriften' }, { status: 404 })

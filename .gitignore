@@ -62,6 +62,9 @@ strikk/innlesing/
 # Lokal oppbygging av garnkatalogen (kandidater, runder og svar)
 strikk/garn/
 
+# Claude Code finner diagrammene (docs/strikk-diagrammer.md): PDF-er, sidebilder og svar
+strikk/diagrammer/
+
 # Bilder av garnbanderoler, til registrering i garnlageret
 strikk/Banderoler/
 strikk/garnbilder/

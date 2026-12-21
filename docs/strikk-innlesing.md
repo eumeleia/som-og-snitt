@@ -127,6 +127,9 @@ beholder målgruppen hennes, og tittelen endres ikke av innlesingen.
    tre garn fra katalogen med samme hovedfiber og tykkelse (`substitutes` i
    `src/app/strikk/_lib/yarns.ts`). Alternativer som ikke er koblet til katalogen, har ukjent
    status og vises som før.
+6b. **Diagrammene.** Når nye oppskrifter er lagret, finn diagrammene deres også, etter
+   `docs/strikk-diagrammer.md` (`charts.mjs scan`, så rundene). Skannet hopper over
+   oppskrifter som er gjort før, så bare de nye leses.
 7. **Avslutt** med antall lagret per runde, hvor mange som ble godkjent og hvilke som står
    igjen til Maria med grunnen, nye garn i katalogen, tallene fra `yarns.mjs status`, og
    listen i `strikk/innlesing/mangler-alle.json` over oppskrifter som ikke kunne hentes.

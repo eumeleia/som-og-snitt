@@ -36,3 +36,11 @@ export async function chartQuadExists(db: SupabaseClient): Promise<boolean> {
   if (r.error) throw new Error(r.error.message)
   return true
 }
+
+// Whether migration 042 has run (source, review, note).
+export async function chartSourceExists(db: SupabaseClient): Promise<boolean> {
+  const r = await db.from('strikk_chart').select('source').limit(1)
+  if (chartSchemaMissing(r.error)) return false
+  if (r.error) throw new Error(r.error.message)
+  return true
+}

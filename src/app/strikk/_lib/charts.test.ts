@@ -38,6 +38,13 @@ describe('parseChart with four corners', () => {
     expect(chartFromRow({ ...row, ...box, quad }).quad).toEqual(quad)
     expect(chartQuad(chartFromRow(row))).toEqual(quadFromRect(good))
   })
+  it('reads who marked it, what is unclear and the note, and before migration 042 every chart is Maria’s', () => {
+    const row = { ...good, oppskrift_id: 'o', sort_order: 0 }
+    expect(chartFromRow(row)).toMatchObject({ source: 'manual', review: null, note: null })
+    expect(chartFromRow({ ...row, source: 'claude', review: ' Over to sider ', note: 'Strikk A 2 ganger' }))
+      .toMatchObject({ source: 'claude', review: 'Over to sider', note: 'Strikk A 2 ganger' })
+    expect(chartFromRow({ ...row, source: 'claude', review: '' }).review).toBeNull()
+  })
 })
 
 describe('nextLabel', () => {

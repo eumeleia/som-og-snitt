@@ -20,21 +20,33 @@ export interface ChartFrame extends FrameRect {
   // Four free corners (migration 041); null or missing: the rectangle x/y/w/h. When set,
   // x/y/w/h is the box around it.
   quad?: Quad | null
+  // Migration 042: who marked it ('manual' in the app, 'claude' by scripts/strikk/charts.mjs),
+  // what is unclear about it («Trenger deg»), and what the recipe says about it.
+  source?: ChartSource
+  review?: string | null
+  note?: string | null
 }
+
+export type ChartSource = 'manual' | 'claude'
 
 export const MAX_ROWS = 999
 
 export const MIGRATION_040 = 'Diagrammer krever migrering 040 (supabase/migrations/040_strikk_chart.sql).'
 export const MIGRATION_041 = 'Skrå rammer krever migrering 041 (supabase/migrations/041_strikk_chart_quad.sql).'
+export const MIGRATION_042 = 'Diagrammer fra Claude Code krever migrering 042 (supabase/migrations/042_strikk_chart_source.sql).'
 
 export const chartQuad = (c: FrameRect & { quad?: Quad | null }): Quad => c.quad ?? quadFromRect(c)
 
-// A row of strikk_chart, read with select('*') so it works before and after migration 041.
+const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null)
+
+// A row of strikk_chart, read with select('*') so it works before and after migrations 041
+// and 042. Before 042 every chart is Maria's own.
 export function chartFromRow(r: Record<string, unknown>): ChartFrame {
   return {
     id: r.id as string, oppskrift_id: r.oppskrift_id as string, label: r.label as string, page: r.page as number,
     x: r.x as number, y: r.y as number, w: r.w as number, h: r.h as number, rows: r.rows as number,
     pdf_sha256: r.pdf_sha256 as string, sort_order: r.sort_order as number, quad: parseQuad(r.quad),
+    source: r.source === 'claude' ? 'claude' : 'manual', review: text(r.review), note: text(r.note),
   }
 }
 
@@ -47,7 +59,7 @@ export function chartSchemaMissing(error: { code?: string } | null | undefined):
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SHA = /^[0-9a-f]{64}$/
 
-export type ChartInput = Omit<ChartFrame, 'oppskrift_id' | 'sort_order'>
+export type ChartInput = Omit<ChartFrame, 'oppskrift_id' | 'sort_order' | 'source' | 'review' | 'note'>
 
 // The body of a POST to the charts route.
 export function parseChart(body: unknown): { chart: ChartInput } | { error: string } {

@@ -60,6 +60,12 @@ export function ChartsSheet({ charts, pdfSha, online, error, onOpen, onEdit, onD
                 <span className="flex-1 min-w-0 truncate text-sm font-medium text-stone-800">{c.label}</span>
                 <span className="shrink-0 text-xs text-stone-500 tabular-nums">Side {c.page} · {c.rows} rader</span>
               </div>
+              {c.review && (
+                <p data-chart-review className="text-xs text-amber-800 break-words">
+                  <span className="font-medium">Trenger deg:</span> {c.review}
+                </p>
+              )}
+              {c.note && <p data-chart-note className="text-xs text-stone-600 break-words">{c.note}</p>}
               {other ? (
                 <div className="flex items-center gap-2">
                   <span className="flex-1 text-xs text-amber-800">Markert i en annen versjon av PDF-en</span>
