@@ -1,7 +1,7 @@
 // Charts (strikk_chart) and chart links (strikk_project.chart_links) in the database. Until
 // migration 040 has run both are missing, and every function here says so instead of failing.
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { CHART_SELECT, chartSchemaMissing, sortCharts, type ChartFrame } from './charts'
+import { chartFromRow, chartSchemaMissing, sortCharts, type ChartFrame } from './charts'
 import type { ChartLink } from './markup-ops'
 
 // Whether migration 040 has run: the column, like counterTablesExist checks the tables.
@@ -20,10 +20,19 @@ export async function loadChartLinks(db: SupabaseClient, projectId: string): Pro
   return Array.isArray(r.data?.chart_links) ? r.data.chart_links as ChartLink[] : []
 }
 
-// The recipe's charts, or null before migration 040.
+// The recipe's charts, or null before migration 040. All columns, so the same query works
+// before and after migration 041 (quad).
 export async function loadCharts(db: SupabaseClient, oppskriftId: string): Promise<ChartFrame[] | null> {
-  const r = await db.from('strikk_chart').select(CHART_SELECT).eq('oppskrift_id', oppskriftId)
+  const r = await db.from('strikk_chart').select('*').eq('oppskrift_id', oppskriftId)
   if (chartSchemaMissing(r.error)) return null
   if (r.error) throw new Error(r.error.message)
-  return sortCharts((r.data ?? []) as ChartFrame[])
+  return sortCharts(((r.data ?? []) as Record<string, unknown>[]).map(chartFromRow))
+}
+
+// Whether migration 041 has run.
+export async function chartQuadExists(db: SupabaseClient): Promise<boolean> {
+  const r = await db.from('strikk_chart').select('quad').limit(1)
+  if (chartSchemaMissing(r.error)) return false
+  if (r.error) throw new Error(r.error.message)
+  return true
 }

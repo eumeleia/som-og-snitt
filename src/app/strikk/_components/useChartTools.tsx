@@ -5,7 +5,8 @@
 // queue, which work without one). Kept out of ProjectView, which only wires it up.
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { chartPosition, positionText } from '../_lib/chart-rows'
-import { nextLabel, sortCharts, type ChartFrame, type FrameRect } from '../_lib/charts'
+import { chartQuad, nextLabel, sortCharts, type ChartFrame } from '../_lib/charts'
+import { boundsOf, isRectQuad, type Quad } from '../_lib/chart-quad'
 import type { ChartLink, Counter, Op } from '../_lib/markup-ops'
 import type { ChartItem } from './ChartLayer'
 import { ChartEditPanel, ChartLinkSheet, ChartsSheet, type LinkChoice } from './ChartSheets'
@@ -19,7 +20,7 @@ interface Edit {
   label: string
   rows: number
   page: number | null
-  rect: FrameRect | null
+  quad: Quad | null
 }
 
 type Sheet = { kind: 'list' } | { kind: 'link'; chartId: string; then: 'show' | 'none' }
@@ -93,7 +94,7 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
       const counter = link ? counters.find(k => k.id === link.counter_id) : undefined
       const pos = link ? chartPosition(link, counter?.value, c.rows) : null
       const text = `${c.label} · ${pos ? positionText(pos, counter?.name || 'Bol') : `${c.rows} rader`}`
-      const item: ChartItem = { id: c.id, frame: { x: c.x, y: c.y, w: c.w, h: c.h }, rows: c.rows, text, pos }
+      const item: ChartItem = { id: c.id, frame: { x: c.x, y: c.y, w: c.w, h: c.h }, quad: chartQuad(c), rows: c.rows, text, pos }
       const list = byPage.get(c.page)
       if (list) list.push(item)
       else byPage.set(c.page, [item])
@@ -122,7 +123,7 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
   function startNew() {
     setSheet(null)
     setError(null)
-    setEdit({ id: crypto.randomUUID(), isNew: true, label: nextLabel(charts.map(c => c.label)), rows: DEFAULT_ROWS, page: null, rect: null })
+    setEdit({ id: crypto.randomUUID(), isNew: true, label: nextLabel(charts.map(c => c.label)), rows: DEFAULT_ROWS, page: null, quad: null })
   }
 
   function startEdit(c: ChartFrame) {
@@ -130,19 +131,20 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
     setError(null)
     // A chart from another version of the PDF starts from its old place, if that page is there.
     const onPage = c.page <= pageCount
-    setEdit({ id: c.id, isNew: false, label: c.label, rows: c.rows, page: onPage ? c.page : null, rect: onPage ? { x: c.x, y: c.y, w: c.w, h: c.h } : null })
+    setEdit({ id: c.id, isNew: false, label: c.label, rows: c.rows, page: onPage ? c.page : null, quad: onPage ? chartQuad(c) : null })
     if (onPage) requestAnimationFrame(() => showChartInPdf(c))
   }
 
   async function saveEdit() {
-    if (!edit || !oppskriftId || edit.page === null || !edit.rect) return
+    if (!edit || !oppskriftId || edit.page === null || !edit.quad) return
     if (!pdfSha) { setError('PDF-en er ikke klar ennå.'); return }
     setBusy(true)
     setError(null)
     try {
       const list = await send(oppskriftId, 'POST', {
         id: edit.id, label: edit.label.trim(), page: edit.page, rows: edit.rows, pdf_sha256: pdfSha,
-        x: edit.rect.x, y: edit.rect.y, w: edit.rect.w, h: edit.rect.h,
+        // A frame with straight sides is sent without corners, so it saves before migration 041.
+        ...boundsOf(edit.quad), quad: isRectQuad(edit.quad) ? null : edit.quad,
       })
       onChartsChanged(list)
       setEdit(null)
@@ -183,8 +185,8 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
     if (then === 'show') requestAnimationFrame(() => showChartInPdf(chart))
   }
 
-  const onFrame = useCallback((page: number | null, rect: FrameRect | null) => {
-    setEdit(e => (e ? { ...e, page, rect } : e))
+  const onFrame = useCallback((page: number | null, quad: Quad | null) => {
+    setEdit(e => (e ? { ...e, page, quad } : e))
   }, [])
 
   const linkChart = sheet?.kind === 'link' ? charts.find(c => c.id === sheet.chartId) ?? null : null
@@ -200,7 +202,7 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
           onSave={choice => saveLink(linkChart, choice, sheet.then)} onClose={() => setSheet(null)} />
       )}
       {edit && (
-        <ChartEditPanel isNew={edit.isNew} label={edit.label} rows={edit.rows} hasFrame={edit.rect !== null}
+        <ChartEditPanel isNew={edit.isNew} label={edit.label} rows={edit.rows} hasFrame={edit.quad !== null}
           busy={busy} error={error}
           onLabel={label => setEdit(e => (e ? { ...e, label } : e))}
           onRows={rows => setEdit(e => (e ? { ...e, rows } : e))}
@@ -218,7 +220,7 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
     open: sheet !== null || edit !== null,
     pageCharts,
     onChartTap,
-    frameEdit: edit ? { page: edit.page, rect: edit.rect, rows: edit.rows } : null,
+    frameEdit: edit ? { page: edit.page, quad: edit.quad, rows: edit.rows } : null,
     onFrame,
     panelHeight: edit ? panelHeight : 0,
     openList: () => { setError(null); setSheet({ kind: 'list' }) },

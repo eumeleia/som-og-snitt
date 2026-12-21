@@ -5,7 +5,8 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import type { Stroke, Tool } from '../_lib/markup-ops'
 import { eraseCircle } from '../_lib/erase'
 import type { Rect } from '../_lib/size-marks'
-import { bigEnough, cornerAt, frameFromDrag, moveCorner, type Corner, type FrameRect } from '../_lib/charts'
+import { frameFromDrag } from '../_lib/charts'
+import { moveQuadCorner, quadCornerAt, quadFromRect, quadOk, type Pt, type Quad } from '../_lib/chart-quad'
 import ChartLayer, { type ChartItem, type FrameEdit } from './ChartLayer'
 import { placeAt } from './readingPosition'
 import { usePdfRendering } from './usePdfRendering'
@@ -16,6 +17,8 @@ const TAG = '[strikk-markup] render'
 const ERASER_PX = 20
 // How near a frame corner a finger must land to drag it, in screen px.
 const CORNER_PX = 28
+// Within this many screen px of the corner above/below or beside, a corner lines up with it.
+const SNAP_PX = 6
 const MIN_POINT_DIST = 0.0015
 const VB = 1000
 
@@ -56,8 +59,8 @@ interface Props {
   charts?: Map<number, ChartItem[]>
   onChartTap?: (chartId: string) => void
   // The frame being marked (tool 'frame'); page is null until one is drawn.
-  frameEdit?: { page: number | null; rect: FrameRect | null; rows: number } | null
-  onFrame?: (page: number | null, rect: FrameRect | null) => void
+  frameEdit?: { page: number | null; quad: Quad | null; rows: number } | null
+  onFrame?: (page: number | null, quad: Quad | null) => void
   // The chart view covers the pages: no new canvases (usePdfRendering).
   paused?: boolean
 }
@@ -167,15 +170,17 @@ interface Drawing {
 }
 
 // One finger marking a chart frame: a new frame from anchor, or one corner of the frame.
-// prev is put back if the drag is given up.
+// grab: from the finger to the corner where it landed, kept while dragging so the finger
+// does not cover the corner. prev is put back if the drag is given up.
 interface Framing {
   pointerId: number
   page: number
   el: HTMLElement
-  anchor: { x: number; y: number }
-  corner: Corner | null
-  start: FrameRect | null
-  prev: { page: number | null; rect: FrameRect | null }
+  anchor: Pt
+  corner: number | null
+  start: Quad | null
+  grab: Pt
+  prev: { page: number | null; quad: Quad | null }
   moved: boolean
 }
 
@@ -205,9 +210,23 @@ export default function PdfPages({
   // Stable for the memoised pages; the latest handler is read when tapped.
   const chartTap = useCallback((id: string) => latest.current.onChartTap?.(id), [])
   const editPage = frameEdit?.page ?? null
-  const editRect = frameEdit?.rect ?? null
+  const editQuad = frameEdit?.quad ?? null
   const editRows = frameEdit?.rows ?? 0
-  const edit = useMemo<FrameEdit | null>(() => (editPage !== null ? { rect: editRect, rows: editRows } : null), [editPage, editRect, editRows])
+  // Safari's page zoom while a frame is marked, so its handles keep their size on screen.
+  const [zoom, setZoom] = useState(1)
+  const marking = frameEdit !== null
+  useEffect(() => {
+    const vv = window.visualViewport
+    if (!marking || !vv) return
+    const read = () => setZoom(vv.scale)
+    read()
+    vv.addEventListener('resize', read)
+    return () => vv.removeEventListener('resize', read)
+  }, [marking])
+  const edit = useMemo<FrameEdit | null>(
+    () => (editPage !== null ? { quad: editQuad, rows: editRows, zoom } : null),
+    [editPage, editQuad, editRows, zoom],
+  )
 
   const register = useCallback((num: number, el: HTMLDivElement | null) => {
     if (el) pageEls.current.set(num, el)
@@ -317,7 +336,7 @@ export default function PdfPages({
   function abortFrame() {
     const f = framing.current
     framing.current = null
-    if (f?.moved) latest.current.onFrame?.(f.prev.page, f.prev.rect)
+    if (f?.moved) latest.current.onFrame?.(f.prev.page, f.prev.quad)
   }
 
   function startFrame(e: React.PointerEvent<HTMLDivElement>, pageEl: HTMLElement) {
@@ -326,28 +345,38 @@ export default function PdfPages({
     const cur = latest.current.frameEdit
     const r = pageEl.getBoundingClientRect()
     const tol = CORNER_PX / (window.visualViewport?.scale ?? 1)
-    const corner = cur?.page === page && cur.rect ? cornerAt(cur.rect, p, tol / r.width, tol / r.height) : null
+    const corner = cur?.page === page && cur.quad ? quadCornerAt(cur.quad, p, tol / r.width, tol / r.height) : null
+    const at = corner !== null ? cur!.quad![corner] : p
     try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* pointer already gone */ }
     framing.current = {
       pointerId: e.pointerId, page, el: pageEl, anchor: p, corner,
-      start: corner ? cur!.rect : null, prev: { page: cur?.page ?? null, rect: cur?.rect ?? null }, moved: false,
+      start: corner !== null ? cur!.quad : null, grab: { x: at.x - p.x, y: at.y - p.y },
+      prev: { page: cur?.page ?? null, quad: cur?.quad ?? null }, moved: false,
     }
   }
 
-  function moveFrame(f: Framing, clientX: number, clientY: number) {
+  // A new frame is a rectangle; after that each corner moves on its own.
+  function framed(f: Framing, clientX: number, clientY: number): Quad {
     const p = framePoint(f.el, clientX, clientY)
+    if (f.corner === null || !f.start) return quadFromRect(frameFromDrag(f.anchor, p))
+    const r = f.el.getBoundingClientRect()
+    const snap = SNAP_PX / (window.visualViewport?.scale ?? 1)
+    return moveQuadCorner(f.start, f.corner, { x: p.x + f.grab.x, y: p.y + f.grab.y }, snap / r.width, snap / r.height)
+  }
+
+  function moveFrame(f: Framing, clientX: number, clientY: number) {
     f.moved = true
-    latest.current.onFrame?.(f.page, f.corner && f.start ? moveCorner(f.start, f.corner, p) : frameFromDrag(f.anchor, p))
+    latest.current.onFrame?.(f.page, framed(f, clientX, clientY))
   }
 
   function endFrame(f: Framing, clientX: number, clientY: number) {
     framing.current = null
     if (!f.moved) return
-    const p = framePoint(f.el, clientX, clientY)
-    const rect = f.corner && f.start ? moveCorner(f.start, f.corner, p) : frameFromDrag(f.anchor, p)
-    // A frame too small to hold a row is a slip of the finger: the frame before stays.
-    if (bigEnough(rect)) latest.current.onFrame?.(f.page, rect)
-    else latest.current.onFrame?.(f.prev.page, f.prev.rect)
+    const q = framed(f, clientX, clientY)
+    // Too small to hold a row, or a corner dragged across the frame: a slip of the finger,
+    // and the frame before stays.
+    if (quadOk(q)) latest.current.onFrame?.(f.page, q)
+    else latest.current.onFrame?.(f.prev.page, f.prev.quad)
   }
 
   function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {

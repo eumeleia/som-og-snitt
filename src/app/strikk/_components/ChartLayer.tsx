@@ -3,16 +3,21 @@
 // The charts on one PDF page: the frame, the band for the row being knitted and a label.
 // While a frame is being marked: the frame with its row lines and corner handles.
 import { memo } from 'react'
-import { rowBand, type ChartPosition } from '../_lib/chart-rows'
+import type { ChartPosition } from '../_lib/chart-rows'
 import type { FrameRect } from '../_lib/charts'
+import { belowQuad, pointsAttr, rowLines, rowQuad, type Quad } from '../_lib/chart-quad'
 
 const VB = 1000
 // Teal, which neither a marker colour nor the size mark (violet) is.
 export const CHART_COLOR = '#0E7490'
+// Corner handle on screen, CSS px at 100 % zoom.
+const HANDLE_PX = 26
 
 export interface ChartItem {
   id: string
+  // The box around the frame, for the label.
   frame: FrameRect
+  quad: Quad
   rows: number
   // The label text, e.g. «Diagram A · rad 5 av 24».
   text: string
@@ -20,7 +25,9 @@ export interface ChartItem {
   pos: ChartPosition | null
 }
 
-export interface FrameEdit { rect: FrameRect | null; rows: number }
+// zoom: how much Safari has zoomed the page (visualViewport.scale), so the handles and lines
+// of the frame being marked stay the same size on screen.
+export interface FrameEdit { quad: Quad | null; rows: number; zoom: number }
 
 interface Props {
   aspect: number
@@ -32,50 +39,50 @@ interface Props {
 function ChartLayer({ aspect, items, edit, onTap }: Props) {
   const Y = (v: number) => v * VB * aspect
   const X = (v: number) => v * VB
+  const pts = (q: Quad) => pointsAttr(q, X, Y)
+  const px = edit ? 1 / edit.zoom : 1
   return (
     <div data-chart-layer className="absolute inset-0 pointer-events-none">
       <svg viewBox={`0 0 ${VB} ${VB * aspect}`} className="absolute inset-0 w-full h-full">
-        {items.map(({ id, frame: f, rows, pos }) => {
+        {items.map(({ id, quad, rows, pos }) => {
           const done = pos?.kind === 'done'
           const row = pos?.kind === 'row' ? pos.row : null
-          const knitted = row !== null && row > 1 ? { top: rowBand(f, rows, row - 1).y, bottom: f.y + f.h } : null
-          const band = row !== null ? rowBand(f, rows, row) : null
+          const knitted = done ? quad : row !== null ? belowQuad(quad, rows, row) : null
+          const band = row !== null ? rowQuad(quad, rows, row) : null
           return (
             <g key={id} data-chart={id}>
-              {(done || knitted) && (
-                <rect data-chart-knitted x={X(f.x)} width={X(f.w)}
-                  y={Y(done ? f.y : knitted!.top)} height={Y(done ? f.h : knitted!.bottom - knitted!.top)}
-                  fill="#FFFFFF" fillOpacity={0.6} />
-              )}
-              <rect x={X(f.x)} y={Y(f.y)} width={X(f.w)} height={Y(f.h)} fill="none"
+              {knitted && <polygon data-chart-knitted points={pts(knitted)} fill="#FFFFFF" fillOpacity={0.6} />}
+              <polygon points={pts(quad)} fill="none"
                 stroke={CHART_COLOR} strokeWidth={1.5} strokeOpacity={0.7} strokeDasharray={pos ? undefined : '6 4'} />
               {band && (
-                <rect data-chart-band x={X(band.x) - 2} y={Y(band.y)} width={X(band.w) + 4} height={Y(band.h)}
+                <polygon data-chart-band points={pts(band)} strokeLinejoin="round"
                   fill={CHART_COLOR} fillOpacity={0.1} stroke={CHART_COLOR} strokeWidth={3} />
               )}
             </g>
           )
         })}
-        {edit?.rect && (
+        {edit?.quad && (
           <g data-chart-edit>
-            <rect x={X(edit.rect.x)} y={Y(edit.rect.y)} width={X(edit.rect.w)} height={Y(edit.rect.h)}
-              fill={CHART_COLOR} fillOpacity={0.06} stroke={CHART_COLOR} strokeWidth={2} />
-            {Array.from({ length: Math.max(0, edit.rows - 1) }, (_, i) => {
-              const y = edit.rect!.y + (edit.rect!.h * (i + 1)) / edit.rows
-              return <line key={i} x1={X(edit.rect!.x)} x2={X(edit.rect!.x + edit.rect!.w)} y1={Y(y)} y2={Y(y)}
-                stroke={CHART_COLOR} strokeWidth={1} strokeOpacity={0.9} />
-            })}
+            <polygon points={pts(edit.quad)} fill={CHART_COLOR} fillOpacity={0.06}
+              stroke={CHART_COLOR} strokeWidth={1.5 * px} vectorEffect="non-scaling-stroke" />
+            {rowLines(edit.quad, edit.rows).map(([a, b], i) => (
+              <line key={i} x1={X(a.x)} y1={Y(a.y)} x2={X(b.x)} y2={Y(b.y)}
+                stroke={CHART_COLOR} strokeWidth={px} strokeOpacity={0.9} vectorEffect="non-scaling-stroke" />
+            ))}
           </g>
         )}
       </svg>
-      {edit?.rect && (['tl', 'tr', 'bl', 'br'] as const).map(c => (
-        <span key={c} data-chart-corner={c} aria-hidden
-          className="absolute w-5 h-5 -ml-2.5 -mt-2.5 rounded-full border-2 bg-white shadow"
+      {/* A ring with a cross in the middle, so the corner of the grid shows through. */}
+      {edit?.quad && edit.quad.map((c, i) => (
+        <span key={i} data-chart-corner={i} aria-hidden className="absolute rounded-full"
           style={{
-            borderColor: CHART_COLOR,
-            left: `${(c === 'tl' || c === 'bl' ? edit.rect!.x : edit.rect!.x + edit.rect!.w) * 100}%`,
-            top: `${(c === 'tl' || c === 'tr' ? edit.rect!.y : edit.rect!.y + edit.rect!.h) * 100}%`,
-          }} />
+            left: `${c.x * 100}%`, top: `${c.y * 100}%`,
+            width: HANDLE_PX * px, height: HANDLE_PX * px, transform: 'translate(-50%, -50%)',
+            border: `${2 * px}px solid ${CHART_COLOR}`, boxShadow: `0 0 0 ${px}px #FFFFFF`,
+          }}>
+          <span className="absolute left-1/2 top-0 bottom-0" style={{ width: px, marginLeft: -px / 2, backgroundColor: CHART_COLOR }} />
+          <span className="absolute top-1/2 left-0 right-0" style={{ height: px, marginTop: -px / 2, backgroundColor: CHART_COLOR }} />
+        </span>
       ))}
       {items.map(({ id, frame: f, text }) => (
         // Above the frame, or just inside it when the frame starts at the top of the page.

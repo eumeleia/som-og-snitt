@@ -6,9 +6,10 @@
 // pdf.js within what the page canvases leave of the canvas budget (usePdfRendering.ts).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
-import { chartPosition, rowBand } from '../_lib/chart-rows'
-import { BAND_AT, bandMiddle, chartRegion, initialView, layoutFor, panBy, viewAfterStep, visibleRegion, zoomAt, type Layout, type View } from '../_lib/chart-view'
-import type { ChartFrame, FrameRect } from '../_lib/charts'
+import { chartPosition, type Edge } from '../_lib/chart-rows'
+import { BAND_AT, chartRegion, holdAt, initialView, layoutFor, panBy, rowMiddle, viewAfterStep, visibleRegion, zoomAt, type Layout, type View } from '../_lib/chart-view'
+import { chartQuad, type ChartFrame, type FrameRect } from '../_lib/charts'
+import { belowQuad, pointsAttr, rowQuad } from '../_lib/chart-quad'
 import type { ChartLink, Counter } from '../_lib/markup-ops'
 import { CANVAS_BUDGET, DETAIL_MAX, DPR_CAP, cappedScale, growRect, pageCanvasPixels } from './usePdfRendering'
 import { useWakeLock } from './useWakeLock'
@@ -82,13 +83,16 @@ export default function ChartViewer({ doc, sizes, chart, linked, counters, link,
   const layout: Layout | null = stage && page ? layoutFor(stage.w, stage.h, region, page) : null
   const counter = counters.find(c => c.id === link.counter_id)
   const pos = chartPosition(link, counter?.value, chart.rows)
-  const bandY = (row: number, l: Layout) => bandMiddle(rowBand(frame, chart.rows, row), region, l)
+  const quad = useMemo(() => chartQuad(chart), [chart])
+  // The band's content y where it is held still: see holdAt.
+  const bandY = (row: number, edge: Edge, l: Layout, scale: number) =>
+    rowMiddle(quad, chart.rows, row, holdAt(edge, l, scale), region, l)
 
   // A new chart or a new stage size (the phone turned) starts fitted again.
   const viewKey = layout ? `${chart.id}|${layout.vw}|${layout.vh}` : ''
   const [viewState, setViewState] = useState<{ key: string; view: View } | null>(null)
   if (layout && viewState?.key !== viewKey) {
-    setViewState({ key: viewKey, view: initialView(layout, pos.kind === 'row' ? bandY(pos.row, layout) : null) })
+    setViewState({ key: viewKey, view: initialView(layout, pos.kind === 'row' ? bandY(pos.row, pos.edge, layout, 1) : null) })
   }
   const view = viewState?.key === viewKey ? viewState.view : null
   const setView = (f: (v: View) => View) => setViewState(s => (s ? { key: s.key, view: f(s.view) } : s))
@@ -254,8 +258,8 @@ export default function ChartViewer({ doc, sizes, chart, linked, counters, link,
     if (layout && view && to.kind === 'row') {
       // The band's height on screen now; where a band appears for the first time, a little
       // below the middle.
-      const screenY = pos.kind === 'row' ? bandY(pos.row, layout) * view.scale + view.ty : layout.vh * BAND_AT
-      setView(v => viewAfterStep(v, layout, (screenY - v.ty) / v.scale, bandY(to.row, layout), to.edge))
+      const screenY = pos.kind === 'row' ? bandY(pos.row, pos.edge, layout, view.scale) * view.scale + view.ty : layout.vh * BAND_AT
+      setView(v => viewAfterStep(v, layout, (screenY - v.ty) / v.scale, bandY(to.row, to.edge, layout, v.scale), to.edge))
       settleSoon()
     }
     onStep(counter.id, delta)
@@ -265,17 +269,14 @@ export default function ChartViewer({ doc, sizes, chart, linked, counters, link,
   const overlay = layout && (() => {
     const toY = (y: number) => ((y - region.y) / region.h) * layout.ch
     const toX = (x: number) => ((x - region.x) / region.w) * layout.cw
-    const f = { x: toX(frame.x), y: toY(frame.y), w: toX(frame.x + frame.w) - toX(frame.x), h: toY(frame.y + frame.h) - toY(frame.y) }
-    const band = pos.kind === 'row' ? rowBand(frame, chart.rows, pos.row) : null
-    const knitTop = pos.kind === 'done' ? frame.y : pos.kind === 'row' && pos.row > 1 ? rowBand(frame, chart.rows, pos.row - 1).y : null
+    const band = pos.kind === 'row' ? rowQuad(quad, chart.rows, pos.row) : null
+    const knitted = pos.kind === 'done' ? quad : pos.kind === 'row' ? belowQuad(quad, chart.rows, pos.row) : null
     return (
       <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox={`0 0 ${layout.cw} ${layout.ch}`} preserveAspectRatio="none">
-        {knitTop !== null && (
-          <rect data-viewer-knitted x={f.x} width={f.w} y={toY(knitTop)} height={toY(frame.y + frame.h) - toY(knitTop)} fill="#FFFFFF" fillOpacity={0.6} />
-        )}
-        <rect x={f.x} y={f.y} width={f.w} height={f.h} fill="none" stroke={CHART_COLOR} strokeOpacity={0.6} strokeWidth={1} vectorEffect="non-scaling-stroke" />
+        {knitted && <polygon data-viewer-knitted points={pointsAttr(knitted, toX, toY)} fill="#FFFFFF" fillOpacity={0.6} />}
+        <polygon points={pointsAttr(quad, toX, toY)} fill="none" stroke={CHART_COLOR} strokeOpacity={0.6} strokeWidth={1} vectorEffect="non-scaling-stroke" />
         {band && (
-          <rect data-viewer-band x={toX(band.x)} y={toY(band.y)} width={toX(band.x + band.w) - toX(band.x)} height={toY(band.y + band.h) - toY(band.y)}
+          <polygon data-viewer-band points={pointsAttr(band, toX, toY)} strokeLinejoin="round"
             fill={CHART_COLOR} fillOpacity={0.1} stroke={CHART_COLOR} strokeWidth={3} vectorEffect="non-scaling-stroke" />
         )}
       </svg>

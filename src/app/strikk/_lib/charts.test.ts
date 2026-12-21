@@ -1,12 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { chartSchemaMissing, cornerAt, frameFromDrag, moveCorner, nextLabel, parseChart } from './charts'
+import { chartFromRow, chartQuad, chartSchemaMissing, frameFromDrag, nextLabel, parseChart } from './charts'
+import { boundsOf, quadFromRect, type Quad } from './chart-quad'
 
 const sha = 'a'.repeat(64)
 const good = { id: '0b6f5a54-3c1e-4c1b-9a7e-2f6a0b1c2d3e', label: ' Diagram A ', page: 2, x: 0.1, y: 0.2, w: 0.5, h: 0.3, rows: 24, pdf_sha256: sha }
 
 describe('parseChart', () => {
   it('accepts a frame on the page and trims the name', () => {
-    expect(parseChart(good)).toEqual({ chart: { ...good, label: 'Diagram A' } })
+    expect(parseChart(good)).toEqual({ chart: { ...good, label: 'Diagram A', quad: null } })
   })
   it('refuses a frame outside the page, no rows, no name or no checksum', () => {
     expect(parseChart({ ...good, x: 0.6 })).toHaveProperty('error')
@@ -17,6 +18,25 @@ describe('parseChart', () => {
     expect(parseChart({ ...good, id: 'nope' })).toHaveProperty('error')
     expect(parseChart({ ...good, page: 0 })).toHaveProperty('error')
     expect(parseChart(null)).toHaveProperty('error')
+  })
+})
+
+describe('parseChart with four corners', () => {
+  const quad: Quad = [{ x: 0.12, y: 0.2 }, { x: 0.6, y: 0.22 }, { x: 0.64, y: 0.55 }, { x: 0.1, y: 0.48 }]
+  const box = boundsOf(quad)
+  it('accepts a slanted frame whose box is x/y/w/h', () => {
+    expect(parseChart({ ...good, ...box, quad })).toEqual({ chart: { ...good, ...box, label: 'Diagram A', quad } })
+  })
+  it('refuses corners that cross, leave the page or do not match the box', () => {
+    expect(parseChart({ ...good, ...box, quad: [quad[0], quad[2], quad[1], quad[3]] })).toHaveProperty('error')
+    expect(parseChart({ ...good, ...box, quad: quad.slice(0, 3) })).toHaveProperty('error')
+    expect(parseChart({ ...good, quad })).toHaveProperty('error')
+  })
+  it('reads a row before and after migration 041', () => {
+    const row = { ...good, oppskrift_id: 'o', sort_order: 0, created_at: 'x' }
+    expect(chartFromRow(row).quad).toBeNull()
+    expect(chartFromRow({ ...row, ...box, quad }).quad).toEqual(quad)
+    expect(chartQuad(chartFromRow(row))).toEqual(quadFromRect(good))
   })
 })
 
@@ -34,23 +54,6 @@ describe('frame geometry', () => {
   it('makes a frame from a drag in any direction, kept on the page', () => {
     expect(frameFromDrag({ x: 0.6, y: 0.5 }, { x: 0.2, y: 0.1 })).toEqual({ x: 0.2, y: 0.1, w: expect.closeTo(0.4), h: expect.closeTo(0.4) })
     expect(frameFromDrag({ x: -0.2, y: 0.5 }, { x: 1.3, y: 0.6 })).toMatchObject({ x: 0, w: 1 })
-  })
-  it('moves one corner and keeps the opposite one', () => {
-    const r = { x: 0.2, y: 0.2, w: 0.4, h: 0.4 }
-    const m = moveCorner(r, 'br', { x: 0.7, y: 0.9 })
-    expect(m.x).toBeCloseTo(0.2)
-    expect(m.y).toBeCloseTo(0.2)
-    expect(m.w).toBeCloseTo(0.5)
-    expect(m.h).toBeCloseTo(0.7)
-    const t = moveCorner(r, 'tl', { x: 0.1, y: 0.3 })
-    expect(t.x + t.w).toBeCloseTo(0.6)
-    expect(t.y).toBeCloseTo(0.3)
-  })
-  it('finds the nearest corner within the tolerance', () => {
-    const r = { x: 0.2, y: 0.2, w: 0.4, h: 0.4 }
-    expect(cornerAt(r, { x: 0.61, y: 0.59 }, 0.03, 0.02)).toBe('br')
-    expect(cornerAt(r, { x: 0.21, y: 0.2 }, 0.03, 0.02)).toBe('tl')
-    expect(cornerAt(r, { x: 0.4, y: 0.4 }, 0.03, 0.02)).toBeNull()
   })
 })
 

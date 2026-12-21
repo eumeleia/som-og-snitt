@@ -117,7 +117,7 @@ export function ChartEditPanel({ isNew, label, rows, hasFrame, busy, error, onLa
       style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 12px)' }}>
       <p className="text-xs text-stone-600">
         {hasFrame
-          ? 'Dra i hjørnene for å justere. Still radene til linjene ligger på rutelinjene.'
+          ? 'Dra hvert hjørne til hjørnet av rutenettet, også på skrå. Zoom inn for å finjustere. Still radene til linjene ligger på rutelinjene.'
           : 'Dra en ramme rundt diagrammet med én finger. To fingre blar og zoomer.'}
       </p>
       <div className="flex items-center gap-2">

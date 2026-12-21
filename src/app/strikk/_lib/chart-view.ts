@@ -3,6 +3,7 @@
 // on screen after + and −. Pure, so it can be tested without a phone.
 import type { Edge } from './chart-rows'
 import type { FrameRect } from './charts'
+import { quadMap, type Quad } from './chart-quad'
 
 // The part of the page shown: the frame and a margin, so the row numbers beside it show.
 export const MARGIN_X = 0.06
@@ -29,9 +30,17 @@ export function layoutFor(vw: number, vh: number, region: FrameRect, page: { wid
 // screen = content × scale + t
 export interface View { scale: number; tx: number; ty: number }
 
-// A frame-relative band (page fractions) as content y of its middle.
-export function bandMiddle(band: FrameRect, region: FrameRect, l: Layout): number {
-  return ((band.y + band.h / 2 - region.y) / region.h) * l.ch
+// The content y of the middle of row k of n, at u along the row (0 left edge, 1 right).
+// On a slanted frame a row is higher at one end, so where along it matters.
+export function rowMiddle(quad: Quad, rows: number, row: number, u: number, region: FrameRect, l: Layout): number {
+  const y = quadMap(quad)(u, 1 - (row - 0.5) / rows).y
+  return ((y - region.y) / region.h) * l.ch
+}
+
+// Where along the row the band is held still on screen: the edge the row starts at when the
+// chart is wider than the screen (the view goes there), else the middle.
+export function holdAt(edge: Edge, l: Layout, scale: number): number {
+  return l.cw * scale > l.vw + 0.5 ? (edge === 'right' ? 1 : 0) : 0.5
 }
 
 const minScale = (l: Layout) => Math.min(1, l.vh / l.ch) * 0.9

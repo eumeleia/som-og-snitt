@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
-import { MIGRATION_040, chartSchemaMissing, parseChart } from '@/app/strikk/_lib/charts'
-import { loadCharts } from '@/app/strikk/_lib/chart-store'
+import { MIGRATION_040, MIGRATION_041, chartSchemaMissing, parseChart } from '@/app/strikk/_lib/charts'
+import { chartQuadExists, loadCharts } from '@/app/strikk/_lib/chart-store'
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -15,10 +15,15 @@ export async function POST(req: NextRequest, ctx: RouteContext<'/api/strikk/opps
     const { id } = await ctx.params
     const parsed = parseChart(await req.json().catch(() => null))
     if ('error' in parsed) return NextResponse.json({ error: parsed.error }, { status: 400 })
-    const { chart } = parsed
+    const { quad, ...rest } = parsed.chart
 
     const existing = await loadCharts(supabaseAdmin, id)
     if (!existing) return NextResponse.json({ error: MIGRATION_040 }, { status: 409 })
+    // Without quad a slanted chart turns straight instead of keeping corners that no longer
+    // match its box (a save from an older copy of the app).
+    const hasQuad = await chartQuadExists(supabaseAdmin)
+    if (quad && !hasQuad) return NextResponse.json({ error: MIGRATION_041 }, { status: 409 })
+    const chart = hasQuad ? { ...rest, quad: quad ?? null } : rest
     const { data: recipe, error: rErr } = await supabaseAdmin.from('strikk_oppskrift').select('id').eq('id', id).maybeSingle()
     if (rErr) return NextResponse.json({ error: `Klarte ikke lese oppskriften: ${rErr.message}` }, { status: 500 })
     if (!recipe) return NextResponse.json({ error: 'Fant ikke oppskriften' }, { status: 404 })

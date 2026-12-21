@@ -1,8 +1,10 @@
 // Strikk › Prosjekter › Diagrammer: frames marked around a chart in the recipe's PDF
 // (strikk_chart, migration 040). Pure; shared by the charts route and the project view.
 import type { ChartLink } from './markup-ops'
+import { MIN_SIDE, boundsOf, parseQuad, quadFromRect, type Quad } from './chart-quad'
 
 export type { ChartLink }
+export { MIN_SIDE }
 
 // x, y, w and h are fractions of the page (0–1), like the size marks.
 export interface FrameRect { x: number; y: number; w: number; h: number }
@@ -15,14 +17,26 @@ export interface ChartFrame extends FrameRect {
   rows: number
   pdf_sha256: string
   sort_order: number
+  // Four free corners (migration 041); null or missing: the rectangle x/y/w/h. When set,
+  // x/y/w/h is the box around it.
+  quad?: Quad | null
 }
 
-export const CHART_SELECT = 'id, oppskrift_id, label, page, x, y, w, h, rows, pdf_sha256, sort_order'
 export const MAX_ROWS = 999
-// Smallest frame side, as a fraction of the page width or height.
-export const MIN_SIDE = 0.01
 
 export const MIGRATION_040 = 'Diagrammer krever migrering 040 (supabase/migrations/040_strikk_chart.sql).'
+export const MIGRATION_041 = 'Skrå rammer krever migrering 041 (supabase/migrations/041_strikk_chart_quad.sql).'
+
+export const chartQuad = (c: FrameRect & { quad?: Quad | null }): Quad => c.quad ?? quadFromRect(c)
+
+// A row of strikk_chart, read with select('*') so it works before and after migration 041.
+export function chartFromRow(r: Record<string, unknown>): ChartFrame {
+  return {
+    id: r.id as string, oppskrift_id: r.oppskrift_id as string, label: r.label as string, page: r.page as number,
+    x: r.x as number, y: r.y as number, w: r.w as number, h: r.h as number, rows: r.rows as number,
+    pdf_sha256: r.pdf_sha256 as string, sort_order: r.sort_order as number, quad: parseQuad(r.quad),
+  }
+}
 
 // Postgres «column does not exist» and PostgREST «table not in the schema cache», which is
 // what Supabase answers before migration 040 has run (checked against the database).
@@ -52,7 +66,16 @@ export function parseChart(body: unknown): { chart: ChartInput } | { error: stri
     return { error: 'Rammen må ligge innenfor siden' }
   }
   if (typeof b.pdf_sha256 !== 'string' || !SHA.test(b.pdf_sha256)) return { error: 'Mangler sjekksum for PDF-en' }
-  return { chart: { id: b.id, label, page, x, y, w, h, rows, pdf_sha256: b.pdf_sha256 } }
+  let quad: Quad | null = null
+  if (b.quad !== undefined && b.quad !== null) {
+    quad = parseQuad(b.quad)
+    if (!quad) return { error: 'Rammen må ha fire hjørner innenfor siden, uten å krysse seg selv' }
+    const box = boundsOf(quad)
+    if (Math.abs(box.x - x) > e || Math.abs(box.y - y) > e || Math.abs(box.w - w) > e || Math.abs(box.h - h) > e) {
+      return { error: 'Rammens boks stemmer ikke med hjørnene' }
+    }
+  }
+  return { chart: { id: b.id, label, page, x, y, w, h, rows, pdf_sha256: b.pdf_sha256, quad } }
 }
 
 // «Diagram A», B, C … Z, AA, AB …: the first letter name not in use.
@@ -75,35 +98,6 @@ export function frameFromDrag(a: { x: number; y: number }, b: { x: number; y: nu
   const y0 = clamp(Math.min(a.y, b.y)), y1 = clamp(Math.max(a.y, b.y))
   return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
 }
-
-export type Corner = 'tl' | 'tr' | 'bl' | 'br'
-
-// The corner opposite the one being dragged stays where it is.
-export function moveCorner(r: FrameRect, corner: Corner, p: { x: number; y: number }): FrameRect {
-  const fixed = {
-    x: corner === 'tl' || corner === 'bl' ? r.x + r.w : r.x,
-    y: corner === 'tl' || corner === 'tr' ? r.y + r.h : r.y,
-  }
-  return frameFromDrag(fixed, p)
-}
-
-// The corner within tx (fraction of page width) and ty (of page height) of p, nearest first.
-export function cornerAt(r: FrameRect, p: { x: number; y: number }, tx: number, ty: number): Corner | null {
-  const corners: [Corner, number, number][] = [
-    ['tl', r.x, r.y], ['tr', r.x + r.w, r.y], ['bl', r.x, r.y + r.h], ['br', r.x + r.w, r.y + r.h],
-  ]
-  let best: Corner | null = null
-  let bestD = Infinity
-  for (const [c, cx, cy] of corners) {
-    const dx = Math.abs(p.x - cx) / tx, dy = Math.abs(p.y - cy) / ty
-    if (dx > 1 || dy > 1) continue
-    const d = Math.hypot(dx, dy)
-    if (d < bestD) { bestD = d; best = c }
-  }
-  return best
-}
-
-export const bigEnough = (r: FrameRect) => r.w >= MIN_SIDE && r.h >= MIN_SIDE
 
 export function sortCharts<T extends Pick<ChartFrame, 'sort_order' | 'page' | 'y'>>(list: T[]): T[] {
   return [...list].sort((a, b) => a.sort_order - b.sort_order || a.page - b.page || a.y - b.y)

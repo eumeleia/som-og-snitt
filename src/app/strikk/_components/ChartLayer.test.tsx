@@ -2,12 +2,19 @@ import { describe, it, expect } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ChartLayer, { type ChartItem } from './ChartLayer'
 import { chartPosition } from '../_lib/chart-rows'
+import { quadFromRect, type Quad } from '../_lib/chart-quad'
 
 const frame = { x: 0.1, y: 0.2, w: 0.5, h: 0.4 }
-const item = (pos: ChartItem['pos'], text = 'Diagram A'): ChartItem => ({ id: 'ch1', frame, rows: 4, text, pos })
-const html = (items: ChartItem[], edit: { rect: typeof frame | null; rows: number } | null = null) =>
+const quad = quadFromRect(frame)
+const item = (pos: ChartItem['pos'], text = 'Diagram A'): ChartItem => ({ id: 'ch1', frame, quad, rows: 4, text, pos })
+const html = (items: ChartItem[], edit: { quad: Quad | null; rows: number; zoom: number } | null = null) =>
   renderToStaticMarkup(<ChartLayer aspect={1} items={items} edit={edit} onTap={() => {}} />)
-const attr = (markup: string, tag: string, name: string) => Number(new RegExp(`<rect ${tag}[^>]* ${name}="([^"]+)"`).exec(markup)?.[1])
+// The y and height of a polygon, page ×1000.
+const attr = (markup: string, tag: string, name: 'y' | 'height') => {
+  const pts = new RegExp(`<polygon ${tag}[^>]* points="([^"]+)"`).exec(markup)?.[1]
+  const ys = (pts ?? '').split(' ').map(p => Number(p.split(',')[1]))
+  return name === 'y' ? Math.min(...ys) : Math.max(...ys) - Math.min(...ys)
+}
 
 describe('ChartLayer', () => {
   it('frames the current row, dims the rows knitted and leaves the rows above', () => {
@@ -39,8 +46,19 @@ describe('ChartLayer', () => {
   })
 
   it('draws the frame being marked with its row lines and four corners', () => {
-    const out = html([], { rect: frame, rows: 4 })
+    const out = html([], { quad, rows: 4, zoom: 1 })
     expect(out.match(/<line /g)).toHaveLength(3)
     expect(out.match(/data-chart-corner/g)).toHaveLength(4)
+  })
+
+  it('follows a slanted frame and keeps the handles the same size on screen when zoomed', () => {
+    const slanted: Quad = [{ x: 0.1, y: 0.2 }, { x: 0.6, y: 0.25 }, { x: 0.6, y: 0.65 }, { x: 0.1, y: 0.6 }]
+    const link = { start: 1, repeat: false, flat: false }
+    const out = renderToStaticMarkup(<ChartLayer aspect={1} onTap={() => {}} edit={null}
+      items={[{ ...item(chartPosition(link, 1, 4)), quad: slanted }]} />)
+    // Row 1: the bottom quarter, from 0.5 to 0.6 on the left and 0.55 to 0.65 on the right.
+    expect(out).toMatch(/data-chart-band="[^"]*" points="100,500 600,550 600,650 100,600"/)
+    const zoomed = html([], { quad, rows: 4, zoom: 2 })
+    expect(zoomed).toContain('width:13px')
   })
 })

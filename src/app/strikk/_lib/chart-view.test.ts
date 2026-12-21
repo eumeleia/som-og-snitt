@@ -1,12 +1,13 @@
 import { describe, it, expect } from 'vitest'
-import { BAND_AT, bandMiddle, chartRegion, initialView, layoutFor, panBy, viewAfterStep, visibleRegion, zoomAt } from './chart-view'
+import { BAND_AT, chartRegion, holdAt, initialView, layoutFor, panBy, rowMiddle, viewAfterStep, visibleRegion, zoomAt } from './chart-view'
 import { rowBand } from './chart-rows'
+import { quadFromRect, type Quad } from './chart-quad'
 
 const page = { width: 595, height: 842 }
 const frame = { x: 0.2, y: 0.3, w: 0.6, h: 0.3 }
 const region = chartRegion(frame)
 const l = layoutFor(390, 600, region, page)
-const middle = (row: number) => bandMiddle(rowBand(frame, 24, row), region, l)
+const middle = (row: number) => rowMiddle(quadFromRect(frame), 24, row, 0.5, region, l)
 const screenY = (v: { scale: number; ty: number }, y: number) => y * v.scale + v.ty
 
 describe('chartRegion', () => {
@@ -14,6 +15,25 @@ describe('chartRegion', () => {
     expect(region.x).toBeCloseTo(0.14)
     expect(region.w).toBeCloseTo(0.72)
     expect(chartRegion({ x: 0, y: 0, w: 1, h: 1 })).toEqual({ x: 0, y: 0, w: 1, h: 1 })
+  })
+})
+
+describe('rowMiddle and holdAt', () => {
+  it('is the middle of the row band for a straight frame', () => {
+    const b = rowBand(frame, 24, 5)
+    expect(middle(5)).toBeCloseTo(((b.y + b.h / 2 - region.y) / region.h) * l.ch)
+  })
+  it('follows a slanted row to the end it is held at', () => {
+    // The right side 0.06 lower than the left: row 1 is lower at the right end.
+    const slant: Quad = [{ x: 0.2, y: 0.3 }, { x: 0.8, y: 0.36 }, { x: 0.8, y: 0.66 }, { x: 0.2, y: 0.6 }]
+    const y = (u: number) => rowMiddle(slant, 24, 1, u, region, l)
+    expect(y(1) - y(0)).toBeCloseTo((0.06 / region.h) * l.ch)
+    expect(y(0.5)).toBeCloseTo((y(0) + y(1)) / 2)
+  })
+  it('holds the band at the edge the row starts at when the chart is wider than the screen', () => {
+    expect(holdAt('right', l, 1)).toBe(0.5)
+    expect(holdAt('right', l, 3)).toBe(1)
+    expect(holdAt('left', l, 3)).toBe(0)
   })
 })
 
