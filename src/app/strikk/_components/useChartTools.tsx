@@ -3,13 +3,15 @@
 // Diagrammer in the project's PDF view: the recipe's chart frames (saved through the charts
 // route, which needs a network) and this project's links to counters (ops in the save
 // queue, which work without one). Kept out of ProjectView, which only wires it up.
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { chartPosition, positionText } from '../_lib/chart-rows'
 import { chartQuad, nextLabel, sortCharts, type ChartFrame } from '../_lib/charts'
 import { boundsOf, isRectQuad, type Quad } from '../_lib/chart-quad'
 import type { ChartLink, Counter, Op } from '../_lib/markup-ops'
 import type { ChartItem } from './ChartLayer'
 import { ChartEditPanel, ChartLinkSheet, ChartsSheet, type LinkChoice } from './ChartSheets'
+import { findChartGrid } from './findChartGrid'
 
 const DEFAULT_ROWS = 10
 const OFFLINE_TEXT = 'Krever nett. Diagrammet er ikke lagret.'
@@ -22,6 +24,10 @@ interface Edit {
   page: number | null
   quad: Quad | null
 }
+
+// «Finn rutene»: looking, or what it found. Cleared when the frame or the rows are changed
+// by hand, so the message is never about another frame.
+type Find = { kind: 'busy' } | { kind: 'done'; text: string; warn: boolean }
 
 type Sheet = { kind: 'list' } | { kind: 'link'; chartId: string; then: 'show' | 'none' }
 
@@ -62,14 +68,15 @@ async function send(oppskriftId: string, method: 'POST' | 'DELETE', body: unknow
   return j.charts
 }
 
-export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, pdfSha, pageCount, counters, links, change, onOpenLinked }: {
+export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, pdfSha, doc, sizes, counters, links, change, onOpenLinked }: {
   oppskriftId: string | null
   // Migration 040 has run and the project has a recipe.
   enabled: boolean
   charts: ChartFrame[]
   onChartsChanged: (list: ChartFrame[]) => void
   pdfSha: string | null
-  pageCount: number
+  doc: PDFDocumentProxy | null
+  sizes: { width: number; height: number }[]
   counters: Counter[]
   links: ChartLink[]
   change: (ops: Op[]) => void
@@ -82,6 +89,10 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [panelHeight, setPanelHeight] = useState(0)
+  const [find, setFind] = useState<Find | null>(null)
+  // Each search gets a number; an answer that comes after the frame changed is dropped.
+  const findSeq = useRef(0)
+  const pageCount = sizes.length
   const sorted = useMemo(() => sortCharts(charts), [charts])
   const linkOf = useCallback((chartId: string) => links.find(l => l.chart_id === chartId) ?? null, [links])
 
@@ -120,15 +131,43 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
     else setSheet({ kind: 'link', chartId: id, then: 'none' })
   }, [charts, linkOf, counters, onOpenLinked])
 
+  function dropFind() {
+    findSeq.current++
+    setFind(null)
+  }
+
+  function runFind(page: number, quad: Quad) {
+    const size = sizes[page - 1]
+    if (!doc || !size) return
+    const seq = ++findSeq.current
+    setFind({ kind: 'busy' })
+    void findChartGrid(doc, page, size, boundsOf(quad)).catch(err => {
+      console.error('[strikk-chart] grid', err)
+      return null
+    }).then(found => {
+      if (seq !== findSeq.current) return
+      if (!found) { setFind({ kind: 'done', text: 'Fant ikke rutenettet, juster selv', warn: true }); return }
+      setEdit(e => (e && e.page === page ? { ...e, quad: found.quad, rows: found.rows } : e))
+      const c = found.check
+      setFind({
+        kind: 'done',
+        text: `Fant ${found.rows} rader${c ? (c.agree ? ', radnumrene stemmer' : `, men ${c.text}`) : ''}`,
+        warn: c !== null && !c.agree,
+      })
+    })
+  }
+
   function startNew() {
     setSheet(null)
     setError(null)
+    dropFind()
     setEdit({ id: crypto.randomUUID(), isNew: true, label: nextLabel(charts.map(c => c.label)), rows: DEFAULT_ROWS, page: null, quad: null })
   }
 
   function startEdit(c: ChartFrame) {
     setSheet(null)
     setError(null)
+    dropFind()
     // A chart from another version of the PDF starts from its old place, if that page is there.
     const onPage = c.page <= pageCount
     setEdit({ id: c.id, isNew: false, label: c.label, rows: c.rows, page: onPage ? c.page : null, quad: onPage ? chartQuad(c) : null })
@@ -186,8 +225,13 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
   }
 
   const onFrame = useCallback((page: number | null, quad: Quad | null) => {
+    findSeq.current++
+    setFind(null)
     setEdit(e => (e ? { ...e, page, quad } : e))
   }, [])
+  // A new frame let go of: look for the grid in it. Not after moving a corner, which is
+  // the hand adjusting what was found.
+  const onFrameEnd = (page: number, quad: Quad) => runFind(page, quad)
 
   const linkChart = sheet?.kind === 'link' ? charts.find(c => c.id === sheet.chartId) ?? null : null
   const ui = (
@@ -204,10 +248,12 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
       {edit && (
         <ChartEditPanel isNew={edit.isNew} label={edit.label} rows={edit.rows} hasFrame={edit.quad !== null}
           busy={busy} error={error}
+          finding={find?.kind === 'busy'} found={find?.kind === 'done' ? find : null}
+          onFind={() => { if (edit.page !== null && edit.quad) runFind(edit.page, edit.quad) }}
           onLabel={label => setEdit(e => (e ? { ...e, label } : e))}
-          onRows={rows => setEdit(e => (e ? { ...e, rows } : e))}
+          onRows={rows => { dropFind(); setEdit(e => (e ? { ...e, rows } : e)) }}
           onSave={() => { void saveEdit() }}
-          onCancel={() => { setEdit(null); setError(null) }}
+          onCancel={() => { dropFind(); setEdit(null); setError(null) }}
           onHeight={setPanelHeight} />
       )}
     </>
@@ -222,6 +268,7 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
     onChartTap,
     frameEdit: edit ? { page: edit.page, quad: edit.quad, rows: edit.rows } : null,
     onFrame,
+    onFrameEnd,
     panelHeight: edit ? panelHeight : 0,
     openList: () => { setError(null); setSheet({ kind: 'list' }) },
     // From the chart view: the start and the other choices for a chart already linked.

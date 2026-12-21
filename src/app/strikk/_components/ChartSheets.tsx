@@ -82,13 +82,17 @@ export function ChartsSheet({ charts, pdfSha, online, error, onOpen, onEdit, onD
   )
 }
 
-export function ChartEditPanel({ isNew, label, rows, hasFrame, busy, error, onLabel, onRows, onSave, onCancel, onHeight }: {
+export function ChartEditPanel({ isNew, label, rows, hasFrame, busy, error, finding, found, onFind, onLabel, onRows, onSave, onCancel, onHeight }: {
   isNew: boolean
   label: string
   rows: number
   hasFrame: boolean
   busy: boolean
   error: string | null
+  // «Finn rutene» is looking; what it found last.
+  finding: boolean
+  found: { text: string; warn: boolean } | null
+  onFind: () => void
   onLabel: (v: string) => void
   onRows: (n: number) => void
   onSave: () => void
@@ -135,8 +139,14 @@ export function ChartEditPanel({ isNew, label, rows, hasFrame, busy, error, onLa
           <button type="button" aria-label="Flere rader" onClick={() => set(rows + 1)} className="w-10 h-10 rounded-lg border border-stone-300 bg-white text-xl leading-none">+</button>
         </div>
       </div>
+      {(finding || found) && (
+        <p role="status" data-chart-find className={`text-sm ${found?.warn ? 'text-amber-800' : 'text-stone-700'}`}>
+          {finding ? 'Leter etter rutene …' : found?.text}
+        </p>
+      )}
       {error && <p role="alert" className="text-xs text-red-700 break-words">{error}</p>}
       <div className="flex justify-end gap-2">
+        <button onClick={onFind} disabled={!hasFrame || finding} className={`${secondary} mr-auto`}>Finn rutene</button>
         <button onClick={onCancel} className={secondary}>Avbryt</button>
         <button onClick={onSave} disabled={!hasFrame || !label.trim() || busy} className={primary}>{busy ? 'Lagrer …' : 'Lagre'}</button>
       </div>

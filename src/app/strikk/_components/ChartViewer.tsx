@@ -6,6 +6,7 @@
 // pdf.js within what the page canvases leave of the canvas budget (usePdfRendering.ts).
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
+import { drawRegion as draw, freeCanvas as free } from './pdfRegion'
 import { chartPosition, type Edge } from '../_lib/chart-rows'
 import { BAND_AT, chartRegion, holdAt, initialView, layoutFor, panBy, rowMiddle, viewAfterStep, visibleRegion, zoomAt, type Layout, type View } from '../_lib/chart-view'
 import { chartQuad, type ChartFrame, type FrameRect } from '../_lib/charts'
@@ -15,7 +16,6 @@ import { CANVAS_BUDGET, DETAIL_MAX, DPR_CAP, cappedScale, growRect, pageCanvasPi
 import { useWakeLock } from './useWakeLock'
 import { CHART_COLOR } from './ChartLayer'
 
-const TAG = '[strikk-chart] render'
 // The whole region is drawn this many times sharper than fitted to the width, so a first
 // zoom is sharp at once; past that a sharp canvas of the part on screen is drawn.
 const BASE_HEADROOM = 2
@@ -24,35 +24,6 @@ const DETAIL_MARGIN = 0.15
 const MIN_PX = 100_000
 
 interface Drawn { canvas: HTMLCanvasElement; scale: number; rect: FrameRect }
-
-function free(c: HTMLCanvasElement) {
-  // Zeroing the size is what makes Safari give the backing memory back.
-  c.width = 0
-  c.height = 0
-  c.remove()
-}
-
-// rect: page fractions. scale: device px per PDF point.
-async function draw(doc: PDFDocumentProxy, num: number, size: { width: number; height: number }, rect: FrameRect, scale: number,
-  onTask: (t: RenderTask) => void): Promise<HTMLCanvasElement | null> {
-  const canvas = document.createElement('canvas')
-  canvas.width = Math.max(1, Math.round(rect.w * size.width * scale))
-  canvas.height = Math.max(1, Math.round(rect.h * size.height * scale))
-  const ctx = canvas.getContext('2d')
-  if (!ctx) { free(canvas); return null }
-  try {
-    const page = await doc.getPage(num)
-    const viewport = page.getViewport({ scale, offsetX: -rect.x * size.width * scale, offsetY: -rect.y * size.height * scale })
-    const task = page.render({ canvas, canvasContext: ctx, viewport })
-    onTask(task)
-    await task.promise
-    return canvas
-  } catch (err) {
-    free(canvas)
-    if ((err as { name?: string })?.name !== 'RenderingCancelledException') console.error(TAG, num, err)
-    return null
-  }
-}
 
 const label = (c: Counter | undefined) => c?.name || 'Bol'
 

@@ -61,6 +61,8 @@ interface Props {
   // The frame being marked (tool 'frame'); page is null until one is drawn.
   frameEdit?: { page: number | null; quad: Quad | null; rows: number } | null
   onFrame?: (page: number | null, quad: Quad | null) => void
+  // A new frame let go of (not a corner moved).
+  onFrameEnd?: (page: number, quad: Quad) => void
   // The chart view covers the pages: no new canvases (usePdfRendering).
   paused?: boolean
 }
@@ -187,7 +189,7 @@ interface Framing {
 export default function PdfPages({
   doc, sizes, strokes, sizeMarks, currentPage, initialPage, initialOffset = 0, onPlaced, tool, color, width, jsTwoFingerScroll, bottomPadding,
   topPadding = 'env(safe-area-inset-top)', onPageRender, onStrokeAdd, onStrokeSplits, onDrawStart,
-  charts, onChartTap, frameEdit = null, onFrame, paused = false,
+  charts, onChartTap, frameEdit = null, onFrame, onFrameEnd, paused = false,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const pageEls = useRef(new Map<number, HTMLDivElement>())
@@ -203,9 +205,9 @@ export default function PdfPages({
   const byPage = useMemo(() => groupByPage(shown), [shown])
 
   // Pointer handlers read the latest props through this ref instead of re-binding.
-  const latest = useRef({ strokes, tool, color, width, jsTwoFingerScroll, onStrokeAdd, onStrokeSplits, onDrawStart, frameEdit, onFrame, onChartTap })
+  const latest = useRef({ strokes, tool, color, width, jsTwoFingerScroll, onStrokeAdd, onStrokeSplits, onDrawStart, frameEdit, onFrame, onFrameEnd, onChartTap })
   useLayoutEffect(() => {
-    latest.current = { strokes, tool, color, width, jsTwoFingerScroll, onStrokeAdd, onStrokeSplits, onDrawStart, frameEdit, onFrame, onChartTap }
+    latest.current = { strokes, tool, color, width, jsTwoFingerScroll, onStrokeAdd, onStrokeSplits, onDrawStart, frameEdit, onFrame, onFrameEnd, onChartTap }
   })
   // Stable for the memoised pages; the latest handler is read when tapped.
   const chartTap = useCallback((id: string) => latest.current.onChartTap?.(id), [])
@@ -375,8 +377,9 @@ export default function PdfPages({
     const q = framed(f, clientX, clientY)
     // Too small to hold a row, or a corner dragged across the frame: a slip of the finger,
     // and the frame before stays.
-    if (quadOk(q)) latest.current.onFrame?.(f.page, q)
-    else latest.current.onFrame?.(f.prev.page, f.prev.quad)
+    if (!quadOk(q)) { latest.current.onFrame?.(f.prev.page, f.prev.quad); return }
+    latest.current.onFrame?.(f.page, q)
+    if (f.corner === null) latest.current.onFrameEnd?.(f.page, q)
   }
 
   function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {

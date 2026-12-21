@@ -78,6 +78,7 @@ const UI_KEY = 'strikk-project-ui'
 const DEFAULT_UI: { jsTwoFinger: boolean; sizeMarks: boolean; lastTool: Tool } = { jsTwoFinger: false, sizeMarks: true, lastTool: 'marker' }
 // Size, pin and «Gjeldende side» messages go away after this; a page that cannot be shown does not.
 const MESSAGE_MS = 5000
+const NO_SIZES: PageSize[] = []
 
 // The top bar: buttons at the safe area + BAR_TOP, then BAR_BOTTOM below. The space above
 // page 1 uses the same height, so the first lines can be read with the bar hidden.
@@ -1043,7 +1044,8 @@ function PdfView({ projectId, project, recipe, charts, onChartsChanged, sizeLabe
     oppskriftId: project.oppskrift_id,
     enabled: project.charts_enabled === true && !!project.oppskrift_id && !!recipe,
     charts, onChartsChanged, pdfSha,
-    pageCount: pdf.kind === 'ready' ? pdf.sizes.length : 0,
+    doc: pdf.kind === 'ready' ? pdf.doc : null,
+    sizes: pdf.kind === 'ready' ? pdf.sizes : NO_SIZES,
     counters: state.counters, links: state.links ?? [], change,
     onOpenLinked: openViewer,
   })
@@ -1103,6 +1105,7 @@ function PdfView({ projectId, project, recipe, charts, onChartsChanged, sizeLabe
           onChartTap={chartTools.onChartTap}
           frameEdit={chartTools.frameEdit}
           onFrame={chartTools.onFrame}
+          onFrameEnd={chartTools.onFrameEnd}
           paused={viewerChart !== null}
         />
       )}
