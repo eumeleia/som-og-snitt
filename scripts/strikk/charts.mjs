@@ -206,7 +206,8 @@ async function prepare() {
     writeFileSync(join(rdir, 'tekst.txt'), texts.join('\n\n'))
     writeJson(join(rdir, 'meta.json'), { id: r.id, title: r.title, designer: r.designer, sha: r.sha, file_id: r.file_id, page_count: r.page_count, pages: r.pages, images, sizes })
   }
-  const left = Object.values(ledger).filter(e => e.status === 'candidates').length - taken.size - round.length
+  const inRound = new Set(round.map(r => r.id))
+  const left = Object.entries(ledger).filter(([id, e]) => e.status === 'candidates' && !taken.has(id) && !inRound.has(id)).length
   console.log(`${dir}: ${round.length} oppskrifter klare. ${Math.max(0, left)} med kandidatsider igjen etter denne runden.`)
 }
 
