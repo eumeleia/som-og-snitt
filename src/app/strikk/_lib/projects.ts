@@ -36,6 +36,8 @@ export interface Project {
   // has run; charts_enabled is then true. Same ChartLink shape markup-ops.ts works on.
   chart_links?: unknown[]
   charts_enabled?: boolean
+  // Migration 043 has run: the symbol key can be marked (Symbolforklaring, Symboler).
+  legends_enabled?: boolean
   version: number
   created_at: string
   updated_at: string

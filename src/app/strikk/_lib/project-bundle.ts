@@ -4,7 +4,7 @@ import { supabase } from '@/lib/supabase'
 import { EXTRACTION_SELECT, type StoredRecipe } from './extraction'
 import { PROJECT_SELECT, type Project } from './projects'
 import { loadCounters } from './counter-store'
-import { loadChartLinks, loadCharts } from './chart-store'
+import { chartKindExists, loadChartLinks, loadCharts } from './chart-store'
 import { COMBO_SELECT, SWATCH_SELECT, type ComboRow, type SwatchRow } from './combos'
 import type { YarnRow } from './yarns'
 import { downloadPdf } from './drive'
@@ -33,10 +33,11 @@ export async function fetchCatalog(): Promise<Catalog> {
 export async function fetchProjectBundle(id: string, catalog: Promise<Catalog> = fetchCatalog()): Promise<ProjectBundle> {
   // Rejections are seen at the await below; this keeps an early one from going unhandled.
   catalog.catch(() => undefined)
-  const [{ data: p, error: pErr }, fromTables, links] = await Promise.all([
+  const [{ data: p, error: pErr }, fromTables, links, legends] = await Promise.all([
     supabase.from('strikk_project').select(PROJECT_SELECT).eq('id', id).maybeSingle(),
     loadCounters(supabase, id),
     loadChartLinks(supabase, id),
+    chartKindExists(supabase),
   ])
   if (pErr) throw new Error(pErr.message)
   if (!p) throw new ProjectMissingError('Fant ikke prosjektet. Det kan være slettet.')
@@ -49,6 +50,7 @@ export async function fetchProjectBundle(id: string, catalog: Promise<Catalog> =
   if (links) {
     project.chart_links = links
     project.charts_enabled = true
+    project.legends_enabled = legends
   }
   let recipe: ProjectBundle['recipe'] = null
   let stored: StoredRecipe | null = null

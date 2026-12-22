@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { chartPosition, positionText } from '../_lib/chart-rows'
-import { chartQuad, nextLabel, sortCharts, type ChartFrame } from '../_lib/charts'
+import { chartQuad, chartsOf, isLegend, legendsOf, nextLabel, nextLegendLabel, sortCharts, type ChartFrame, type ChartKind } from '../_lib/charts'
 import { boundsOf, isRectQuad, type Quad } from '../_lib/chart-quad'
 import type { ChartLink, Counter, Op } from '../_lib/markup-ops'
 import type { ChartItem } from './ChartLayer'
@@ -19,6 +19,9 @@ const OFFLINE_TEXT = 'Krever nett. Diagrammet er ikke lagret.'
 interface Edit {
   id: string
   isNew: boolean
+  kind: ChartKind
+  // Started from «Symboler» in the chart view, which opens again when the piece is saved.
+  fromViewer: boolean
   label: string
   rows: number
   page: number | null
@@ -68,10 +71,30 @@ async function send(oppskriftId: string, method: 'POST' | 'DELETE', body: unknow
   return j.charts
 }
 
-export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, pdfSha, doc, sizes, counters, links, change, onOpenLinked }: {
+// The charts on each page of the PDF, with the label text: only charts for this version of the
+// PDF, never a piece of the symbol key, and not the frame being marked.
+export function chartItemsByPage(frames: ChartFrame[], pdfSha: string, editId: string | null, linkOf: (id: string) => ChartLink | null, counters: Counter[]): Map<number, ChartItem[]> {
+  const byPage = new Map<number, ChartItem[]>()
+  for (const c of chartsOf(sortCharts(frames))) {
+    if (c.pdf_sha256 !== pdfSha || c.id === editId) continue
+    const link = linkOf(c.id)
+    const counter = link ? counters.find(k => k.id === link.counter_id) : undefined
+    const pos = link ? chartPosition(link, counter?.value, c.rows) : null
+    const text = `${c.label} · ${pos ? positionText(pos, counter?.name || 'Bol') : `${c.rows} rader`}`
+    const item: ChartItem = { id: c.id, frame: { x: c.x, y: c.y, w: c.w, h: c.h }, quad: chartQuad(c), rows: c.rows, text, pos }
+    const list = byPage.get(c.page)
+    if (list) list.push(item)
+    else byPage.set(c.page, [item])
+  }
+  return byPage
+}
+
+export function useChartTools({ oppskriftId, enabled, legendsEnabled, charts, onChartsChanged, pdfSha, doc, sizes, counters, links, change, onOpenLinked, onLegendSaved }: {
   oppskriftId: string | null
   // Migration 040 has run and the project has a recipe.
   enabled: boolean
+  // Migration 043 has run: the symbol key can be marked.
+  legendsEnabled: boolean
   charts: ChartFrame[]
   onChartsChanged: (list: ChartFrame[]) => void
   pdfSha: string | null
@@ -82,6 +105,8 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
   change: (ops: Op[]) => void
   // Opening a chart that is linked in this project. Default: show it in the PDF.
   onOpenLinked?: (chart: ChartFrame) => void
+  // A piece of the key marked from the chart view is saved.
+  onLegendSaved?: () => void
 }) {
   const online = useOnline()
   const [sheet, setSheet] = useState<Sheet | null>(null)
@@ -94,26 +119,17 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
   const findSeq = useRef(0)
   const pageCount = sizes.length
   const sorted = useMemo(() => sortCharts(charts), [charts])
+  // Only charts are labelled and dimmed in the PDF, linked and opened; the pieces of the key
+  // are drawn only while they are marked.
+  const onlyCharts = useMemo(() => chartsOf(sorted), [sorted])
   const linkOf = useCallback((chartId: string) => links.find(l => l.chart_id === chartId) ?? null, [links])
 
-  const pageCharts = useMemo(() => {
-    const byPage = new Map<number, ChartItem[]>()
-    if (!enabled || pdfSha === null) return byPage
-    for (const c of sorted) {
-      if (c.pdf_sha256 !== pdfSha || c.id === edit?.id) continue
-      const link = linkOf(c.id)
-      const counter = link ? counters.find(k => k.id === link.counter_id) : undefined
-      const pos = link ? chartPosition(link, counter?.value, c.rows) : null
-      const text = `${c.label} · ${pos ? positionText(pos, counter?.name || 'Bol') : `${c.rows} rader`}`
-      const item: ChartItem = { id: c.id, frame: { x: c.x, y: c.y, w: c.w, h: c.h }, quad: chartQuad(c), rows: c.rows, text, pos }
-      const list = byPage.get(c.page)
-      if (list) list.push(item)
-      else byPage.set(c.page, [item])
-    }
-    return byPage
-  }, [enabled, pdfSha, sorted, edit?.id, linkOf, counters])
+  const pageCharts = useMemo(() => (enabled && pdfSha !== null
+    ? chartItemsByPage(charts, pdfSha, edit?.id ?? null, linkOf, counters)
+    : new Map<number, ChartItem[]>()), [enabled, pdfSha, charts, edit?.id, linkOf, counters])
 
   function open(c: ChartFrame) {
+    if (isLegend(c)) return
     setSheet(null)
     const link = linkOf(c.id)
     // Not linked here yet, or linked to a counter that is deleted: choose first.
@@ -125,7 +141,7 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
   // From the label in the PDF: linked to a counter that is still there → open; else choose.
   const onChartTap = useCallback((id: string) => {
     const c = charts.find(x => x.id === id)
-    if (!c) return
+    if (!c || isLegend(c)) return
     const link = linkOf(id)
     if (link && counters.some(k => k.id === link.counter_id) && onOpenLinked) onOpenLinked(c)
     else setSheet({ kind: 'link', chartId: id, then: 'none' })
@@ -161,16 +177,23 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
     setSheet(null)
     setError(null)
     dropFind()
-    setEdit({ id: crypto.randomUUID(), isNew: true, label: nextLabel(charts.map(c => c.label)), rows: DEFAULT_ROWS, page: null, quad: null })
+    setEdit({ id: crypto.randomUUID(), isNew: true, kind: 'chart', fromViewer: false, label: nextLabel(charts.map(c => c.label)), rows: DEFAULT_ROWS, page: null, quad: null })
   }
 
-  function startEdit(c: ChartFrame) {
+  function startLegend(fromViewer = false) {
     setSheet(null)
     setError(null)
     dropFind()
-    // A chart from another version of the PDF starts from its old place, if that page is there.
+    setEdit({ id: crypto.randomUUID(), isNew: true, kind: 'legend', fromViewer, label: nextLegendLabel(legendsOf(charts).map(c => c.label)), rows: 1, page: null, quad: null })
+  }
+
+  function startEdit(c: ChartFrame, fromViewer = false) {
+    setSheet(null)
+    setError(null)
+    dropFind()
+    // A frame from another version of the PDF starts from its old place, if that page is there.
     const onPage = c.page <= pageCount
-    setEdit({ id: c.id, isNew: false, label: c.label, rows: c.rows, page: onPage ? c.page : null, quad: onPage ? chartQuad(c) : null })
+    setEdit({ id: c.id, isNew: false, kind: isLegend(c) ? 'legend' : 'chart', fromViewer, label: c.label, rows: c.rows, page: onPage ? c.page : null, quad: onPage ? chartQuad(c) : null })
     if (onPage) requestAnimationFrame(() => showChartInPdf(c))
   }
 
@@ -181,12 +204,13 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
     setError(null)
     try {
       const list = await send(oppskriftId, 'POST', {
-        id: edit.id, label: edit.label.trim(), page: edit.page, rows: edit.rows, pdf_sha256: pdfSha,
+        id: edit.id, kind: edit.kind, label: edit.label.trim(), page: edit.page, rows: edit.kind === 'legend' ? 1 : edit.rows, pdf_sha256: pdfSha,
         // A frame with straight sides is sent without corners, so it saves before migration 041.
         ...boundsOf(edit.quad), quad: isRectQuad(edit.quad) ? null : edit.quad,
       })
       onChartsChanged(list)
       setEdit(null)
+      if (edit.kind === 'legend' && edit.fromViewer) onLegendSaved?.()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Klarte ikke lagre')
     } finally {
@@ -208,6 +232,7 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
   }
 
   function saveLink(chart: ChartFrame, choice: LinkChoice, then: 'show' | 'none') {
+    if (isLegend(chart)) return
     const ops: Op[] = []
     let counterId = choice.counterId
     if (counterId === 'new') {
@@ -230,15 +255,17 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
     setEdit(e => (e ? { ...e, page, quad } : e))
   }, [])
   // A new frame let go of: look for the grid in it. Not after moving a corner, which is
-  // the hand adjusting what was found.
-  const onFrameEnd = (page: number, quad: Quad) => runFind(page, quad)
+  // the hand adjusting what was found, and never for the symbol key, which has no grid.
+  const onFrameEnd = (page: number, quad: Quad) => { if (edit?.kind !== 'legend') runFind(page, quad) }
 
-  const linkChart = sheet?.kind === 'link' ? charts.find(c => c.id === sheet.chartId) ?? null : null
+  const linkChart = sheet?.kind === 'link' ? onlyCharts.find(c => c.id === sheet.chartId) ?? null : null
   const ui = (
     <>
       {sheet?.kind === 'list' && (
-        <ChartsSheet charts={sorted} pdfSha={pdfSha} online={online} error={error}
-          onOpen={open} onEdit={startEdit} onDelete={c => { void remove(c) }} onNew={startNew}
+        <ChartsSheet frames={sorted} legendsEnabled={legendsEnabled}
+          pdfSha={pdfSha} online={online} error={error}
+          onOpen={open} onEdit={c => startEdit(c)} onDelete={c => { void remove(c) }} onNew={startNew}
+          onNewLegend={() => startLegend()}
           onClose={() => setSheet(null)} />
       )}
       {sheet?.kind === 'link' && linkChart && (
@@ -246,10 +273,10 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
           onSave={choice => saveLink(linkChart, choice, sheet.then)} onClose={() => setSheet(null)} />
       )}
       {edit && (
-        <ChartEditPanel isNew={edit.isNew} label={edit.label} rows={edit.rows} hasFrame={edit.quad !== null}
+        <ChartEditPanel isNew={edit.isNew} legend={edit.kind === 'legend'} label={edit.label} rows={edit.rows} hasFrame={edit.quad !== null}
           busy={busy} error={error}
           finding={find?.kind === 'busy'} found={find?.kind === 'done' ? find : null}
-          onFind={() => { if (edit.page !== null && edit.quad) runFind(edit.page, edit.quad) }}
+          onFind={() => { if (edit.kind !== 'legend' && edit.page !== null && edit.quad) runFind(edit.page, edit.quad) }}
           onLabel={label => setEdit(e => (e ? { ...e, label } : e))}
           onRows={rows => { dropFind(); setEdit(e => (e ? { ...e, rows } : e)) }}
           onSave={() => { void saveEdit() }}
@@ -266,13 +293,16 @@ export function useChartTools({ oppskriftId, enabled, charts, onChartsChanged, p
     open: sheet !== null || edit !== null,
     pageCharts,
     onChartTap,
-    frameEdit: edit ? { page: edit.page, quad: edit.quad, rows: edit.rows } : null,
+    frameEdit: edit ? { page: edit.page, quad: edit.quad, rows: edit.rows, lines: edit.kind !== 'legend' } : null,
     onFrame,
     onFrameEnd,
     panelHeight: edit ? panelHeight : 0,
     openList: () => { setError(null); setSheet({ kind: 'list' }) },
     // From the chart view: the start and the other choices for a chart already linked.
     chooseLink: (chartId: string) => setSheet({ kind: 'link', chartId, then: 'none' }),
+    // From «Symboler» in the chart view, when this version of the PDF has no key: mark it,
+    // over again where an older version had it.
+    markLegend: (old: ChartFrame | null) => (old ? startEdit(old, true) : startLegend(true)),
     close: () => setSheet(null),
     linkOf,
     ui,

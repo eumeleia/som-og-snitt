@@ -29,8 +29,9 @@ export interface ChartItem {
 }
 
 // zoom: how much Safari has zoomed the page (visualViewport.scale), so the handles and lines
-// of the frame being marked stay the same size on screen.
-export interface FrameEdit { quad: Quad | null; rows: number; zoom: number }
+// of the frame being marked stay the same size on screen. lines: false for a piece of the
+// symbol key, which has no rows.
+export interface FrameEdit { quad: Quad | null; rows: number; lines?: boolean; zoom: number }
 
 interface Props {
   aspect: number
@@ -68,7 +69,7 @@ function ChartLayer({ aspect, items, edit, onTap }: Props) {
           <g data-chart-edit>
             <polygon points={pts(edit.quad)} fill={CHART_COLOR} fillOpacity={0.06}
               stroke={CHART_COLOR} strokeWidth={1.5 * px} vectorEffect="non-scaling-stroke" />
-            {rowLines(edit.quad, edit.rows).map(([a, b], i) => (
+            {edit.lines !== false && rowLines(edit.quad, edit.rows).map(([a, b], i) => (
               <line key={i} x1={X(a.x)} y1={Y(a.y)} x2={X(b.x)} y2={Y(b.y)}
                 stroke={CHART_COLOR} strokeWidth={px} strokeOpacity={0.9} vectorEffect="non-scaling-stroke" />
             ))}

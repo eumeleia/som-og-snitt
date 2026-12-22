@@ -36,7 +36,7 @@ import { writeLastPdf } from '../_lib/last-pdf'
 import { fetchProjectBundle, OFFLINE_EVENT, ProjectMissingError } from '../_lib/project-bundle'
 import { formatPair, type PairMember } from '../_lib/yarn-recipes'
 import { announceTrash } from '@/lib/soppelkurv-client'
-import type { ChartFrame } from '../_lib/charts'
+import { legendsOf, linkedChartsOf, sortCharts, symbolsAction, type ChartFrame } from '../_lib/charts'
 import { showChartInPdf, useChartTools } from './useChartTools'
 import ChartViewer from './ChartViewer'
 import { useWakeLock } from './useWakeLock'
@@ -1040,16 +1040,31 @@ function PdfView({ projectId, project, recipe, charts, onChartsChanged, sizeLabe
     if (show) requestAnimationFrame(() => showChartInPdf(show))
   }
 
+  // The symbol key above the chart in the chart view; stays open when another chart is shown.
+  const [legendOpen, setLegendOpen] = useState(false)
+  // The chart the view showed when «Symboler» went to mark the key, opened again after.
+  const reopenAfterLegend = useRef<string | null>(null)
+  const legendsEnabled = project.legends_enabled === true
+
   const chartTools = useChartTools({
     oppskriftId: project.oppskrift_id,
     enabled: project.charts_enabled === true && !!project.oppskrift_id && !!recipe,
+    legendsEnabled,
     charts, onChartsChanged, pdfSha,
     doc: pdf.kind === 'ready' ? pdf.doc : null,
     sizes: pdf.kind === 'ready' ? pdf.sizes : NO_SIZES,
     counters: state.counters, links: state.links ?? [], change,
     onOpenLinked: openViewer,
+    onLegendSaved: () => {
+      const c = charts.find(x => x.id === reopenAfterLegend.current)
+      reopenAfterLegend.current = null
+      if (!c) return
+      setLegendOpen(true)
+      openViewer(c)
+    },
   })
-  const linkedCharts = charts.filter(c => c.pdf_sha256 === pdfSha && chartTools.linkOf(c.id))
+  const linkedCharts = linkedChartsOf(charts, pdfSha, id => chartTools.linkOf(id) !== null)
+  const viewerLegends = useMemo(() => sortCharts(legendsOf(charts, pdfSha)), [charts, pdfSha])
   const viewerChart = linkedCharts.find(c => c.id === viewerId) ?? null
   const viewerLink = viewerChart ? chartTools.linkOf(viewerChart.id) : null
   const barHidden = useBarHidden(placed && pdf.kind === 'ready', tool !== null || toolMenuOpen || menuOpen || sheetOpen || calcOpen || chartTools.open)
@@ -1262,6 +1277,16 @@ function PdfView({ projectId, project, recipe, charts, onChartsChanged, sizeLabe
             link={viewerLink}
             onStep={(cid, delta) => commit({ type: 'counter_step', id: cid, delta, opId: crypto.randomUUID() })}
             onEditStart={() => chartTools.chooseLink(viewerChart.id)}
+            legends={viewerLegends}
+            legendOpen={legendOpen}
+            onSymbols={legendsEnabled ? () => {
+              const next = symbolsAction(charts, pdfSha)
+              if (next.kind === 'toggle') { setLegendOpen(o => !o); return }
+              // None for this version of the PDF: mark it in the PDF, then back here.
+              reopenAfterLegend.current = viewerChart.id
+              closeViewer(null)
+              chartTools.markLegend(next.kind === 'remark' ? next.legend : null)
+            } : undefined}
             onSwitch={setViewerId}
             onShowInPdf={() => closeViewer(viewerChart)}
             onClose={() => closeViewer(null)}

@@ -44,3 +44,11 @@ export async function chartSourceExists(db: SupabaseClient): Promise<boolean> {
   if (r.error) throw new Error(r.error.message)
   return true
 }
+
+// Whether migration 043 has run (kind: the symbol key).
+export async function chartKindExists(db: SupabaseClient): Promise<boolean> {
+  const r = await db.from('strikk_chart').select('kind').limit(1)
+  if (chartSchemaMissing(r.error)) return false
+  if (r.error) throw new Error(r.error.message)
+  return true
+}

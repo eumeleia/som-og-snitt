@@ -59,7 +59,7 @@ interface Props {
   charts?: Map<number, ChartItem[]>
   onChartTap?: (chartId: string) => void
   // The frame being marked (tool 'frame'); page is null until one is drawn.
-  frameEdit?: { page: number | null; quad: Quad | null; rows: number } | null
+  frameEdit?: { page: number | null; quad: Quad | null; rows: number; lines?: boolean } | null
   onFrame?: (page: number | null, quad: Quad | null) => void
   // A new frame let go of (not a corner moved).
   onFrameEnd?: (page: number, quad: Quad) => void
@@ -214,6 +214,7 @@ export default function PdfPages({
   const editPage = frameEdit?.page ?? null
   const editQuad = frameEdit?.quad ?? null
   const editRows = frameEdit?.rows ?? 0
+  const editLines = frameEdit?.lines ?? true
   // Safari's page zoom while a frame is marked, so its handles keep their size on screen.
   const [zoom, setZoom] = useState(1)
   const marking = frameEdit !== null
@@ -226,8 +227,8 @@ export default function PdfPages({
     return () => vv.removeEventListener('resize', read)
   }, [marking])
   const edit = useMemo<FrameEdit | null>(
-    () => (editPage !== null ? { quad: editQuad, rows: editRows, zoom } : null),
-    [editPage, editQuad, editRows, zoom],
+    () => (editPage !== null ? { quad: editQuad, rows: editRows, lines: editLines, zoom } : null),
+    [editPage, editQuad, editRows, editLines, zoom],
   )
 
   const register = useCallback((num: number, el: HTMLDivElement | null) => {

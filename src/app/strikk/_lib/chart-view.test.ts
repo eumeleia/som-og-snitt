@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { BAND_AT, chartRegion, holdAt, initialView, layoutFor, panBy, rowMiddle, viewAfterStep, visibleRegion, zoomAt, type View } from './chart-view'
+import { BAND_AT, LEGEND_MARGIN_PT, chartRegion, holdAt, initialView, keepBandVisible, layoutFor, legendPaneHeight, legendRegion, panBy, rowMiddle, stackTiles, viewAfterStep, visibleRegion, zoomAt, type View } from './chart-view'
 import { rowBand } from './chart-rows'
 import { quadFromRect, type Quad } from './chart-quad'
 
@@ -134,5 +134,61 @@ describe('zoom and pan', () => {
     const v = zoomAt(initialView(l, null), 2, 0, 0, l)
     const r = visibleRegion(v, l)
     expect(r.w).toBeCloseTo(0.5)
+  })
+})
+
+describe('the symbol key', () => {
+  it('takes a small fixed margin around a piece, not one from the row height', () => {
+    const r = legendRegion(quadFromRect({ x: 0.1, y: 0.5, w: 0.8, h: 0.1 }), page)
+    expect((0.1 - r.x) * page.width).toBeCloseTo(LEGEND_MARGIN_PT, 6)
+    expect((0.5 - r.y) * page.height).toBeCloseTo(LEGEND_MARGIN_PT, 6)
+    expect((r.y + r.h - 0.6) * page.height).toBeCloseTo(LEGEND_MARGIN_PT, 6)
+    // A key of one row: chartRegion would add its whole height above and below.
+    expect(r.h).toBeLessThan(chartRegion(quadFromRect({ x: 0.1, y: 0.5, w: 0.8, h: 0.1 }), 1, page).h)
+    expect(legendRegion(quadFromRect({ x: 0, y: 0, w: 1, h: 1 }), page)).toEqual({ x: 0, y: 0, w: 1, h: 1 })
+  })
+  it('lays pieces one under the other at the same size on the page', () => {
+    const a = { region: { x: 0, y: 0, w: 0.5, h: 0.1 }, page }
+    const b = { region: { x: 0, y: 0, w: 0.25, h: 0.1 }, page }
+    const { ratio, rects } = stackTiles([a, b], 8)
+    const h = 0.1 * page.height
+    expect(ratio).toBeCloseTo((2 * h + 8) / (0.5 * page.width), 9)
+    expect(rects[0]).toMatchObject({ x: 0, y: 0, w: 1 })
+    expect(rects[1].w).toBeCloseTo(0.5, 9)
+    expect(rects[1].y).toBeCloseTo((h + 8) / (2 * h + 8), 9)
+    expect(rects[0].h).toBeCloseTo(rects[1].h, 9)
+  })
+  it('gives the key what it needs at the width, at most 45 % of the height', () => {
+    expect(legendPaneHeight(390, 700, 0.2)).toBeCloseTo(78, 9)
+    expect(legendPaneHeight(390, 700, 2)).toBeCloseTo(315, 9)
+  })
+})
+
+describe('keepBandVisible', () => {
+  const zoomed: View = { scale: 3, tx: -400, ty: -900 }
+  const band = (row: number) => {
+    const half = (l.ch * (0.3 / 24) / region.h) / 2
+    return [middle(row) - half, middle(row) + half] as const
+  }
+  it('keeps the zoom and the place sideways, and the band where it was when it shows', () => {
+    const [t, b] = band(12)
+    const v = { ...zoomed, ty: 300 - t * 3 }
+    const after = keepBandVisible(v, { ...l, vh: 400 }, t, b)
+    expect(after).toEqual(v)
+  })
+  it('moves the band up only as much as it takes to show when the stage gets lower', () => {
+    const [t, b] = band(12)
+    const v = { ...zoomed, ty: 550 - t * 3 }
+    const low = { ...l, vh: 360 }
+    const after = keepBandVisible(v, low, t, b)
+    expect(after.scale).toBe(3)
+    expect(after.tx).toBe(v.tx)
+    expect(screenY(after, b)).toBeCloseTo(360 - 12, 6)
+  })
+  it('moves the band down when it is above the stage', () => {
+    const [t, b] = band(3)
+    const v = { ...zoomed, ty: -20 - t * 3 }
+    const after = keepBandVisible(v, l, t, b)
+    expect(screenY(after, t)).toBeCloseTo(12, 6)
   })
 })

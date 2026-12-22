@@ -1,29 +1,21 @@
 'use client'
 
 // The chart view: one chart in a full screen layer over the PDF, with its own zoom and pan
-// (Safari's would move the whole page, and the app must move the view itself after + and −),
-// everything but the row being knitted darkened, and big − and + for the linked counter. Drawn with
-// pdf.js within what the page canvases leave of the canvas budget (usePdfRendering.ts).
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist'
-import { drawRegion as draw, freeCanvas as free } from './pdfRegion'
+// (ZoomStage.tsx; the app must move the view itself after + and −), everything but the row
+// being knitted darkened, and big − and + for the linked counter. «Symboler» shows the
+// recipe's symbol key above the chart, with a zoom and pan of its own.
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { chartPosition, type ChartPosition } from '../_lib/chart-rows'
-import { BAND_AT, chartRegion, holdAt, initialView, layoutFor, panBy, rowMiddle, viewAfterStep, visibleRegion, zoomAt, type Layout, type View } from '../_lib/chart-view'
+import { BAND_AT, chartRegion, holdAt, initialView, keepBandVisible, legendPaneHeight, legendRegion, rowMiddle, stackTiles, viewAfterStep, clampView, type Layout, type View } from '../_lib/chart-view'
 import { chartQuad, type ChartFrame, type FrameRect } from '../_lib/charts'
-import { pathAttr, pointsAttr, rowQuad, type Quad } from '../_lib/chart-quad'
+import { pathAttr, pointsAttr, rowHeight, rowQuad, type Quad } from '../_lib/chart-quad'
 import type { ChartLink, Counter } from '../_lib/markup-ops'
-import { CANVAS_BUDGET, DETAIL_MAX, DPR_CAP, cappedScale, growRect, pageCanvasPixels } from './usePdfRendering'
 import { useWakeLock } from './useWakeLock'
 import { CHART_COLOR, DIM_OPACITY } from './ChartLayer'
+import { ZoomStage, useBlockSafariZoom, useZoomStage, type Tile } from './ZoomStage'
 
-// The whole region is drawn this many times sharper than fitted to the width, so a first
-// zoom is sharp at once; past that a sharp canvas of the part on screen is drawn.
-const BASE_HEADROOM = 2
-const SETTLE_MS = 200
-const DETAIL_MARGIN = 0.15
-const MIN_PX = 100_000
-
-interface Drawn { canvas: HTMLCanvasElement; scale: number; rect: FrameRect }
+const FULL: FrameRect = { x: 0, y: 0, w: 1, h: 1 }
 
 const label = (c: Counter | undefined) => c?.name || 'Bol'
 
@@ -48,7 +40,36 @@ export function ChartViewerOverlay({ quad, rows, pos, region, layout }: {
   )
 }
 
-export default function ChartViewer({ doc, sizes, chart, linked, counters, link, onStep, onEditStart, onSwitch, onShowInPdf, onClose }: {
+// The symbol key above the chart: its pieces one under the other, at the same size on the
+// page, with a small fixed margin, its own zoom and pan, and never a row band.
+function LegendPane({ doc, sizes, legends, height }: {
+  doc: PDFDocumentProxy
+  sizes: { width: number; height: number }[]
+  legends: ChartFrame[]
+  height: number
+}) {
+  const tiles = useMemo(() => legends.flatMap((c): Tile[] => {
+    const size = sizes[c.page - 1]
+    return size ? [{ page: c.page, size, region: legendRegion(chartQuad(c), size) }] : []
+  }), [legends, sizes])
+  const { ratio, rects } = useMemo(() => stackTiles(tiles.map(t => ({ region: t.region, page: t.size }))), [tiles])
+  const [error, setError] = useState(false)
+  const z = useZoomStage({
+    ratio,
+    viewKey: legends.map(c => c.id).join(','),
+    // Fitted to the width, from the top when it is higher than the pane.
+    initial: l => clampView({ scale: 1, tx: 0, ty: l.ch <= l.vh ? (l.vh - l.ch) / 2 : 0 }, l),
+  })
+  return (
+    <div className="shrink-0 relative border-b border-stone-300 bg-stone-100" style={{ height }}>
+      <ZoomStage z={z} doc={doc} tiles={tiles} rects={rects} attrs={{ 'data-legend-stage': '' }} className="absolute inset-0"
+        onError={setError} />
+      {error && <p role="alert" className="absolute inset-x-4 top-2 px-3 py-2 rounded-xl bg-red-700 text-white text-sm">Forklaringen kunne ikke vises. Lukk og prøv igjen.</p>}
+    </div>
+  )
+}
+
+export default function ChartViewer({ doc, sizes, chart, linked, counters, link, legends = [], legendOpen = false, onSymbols, onStep, onEditStart, onSwitch, onShowInPdf, onClose }: {
   doc: PDFDocumentProxy
   sizes: { width: number; height: number }[]
   chart: ChartFrame
@@ -56,6 +77,11 @@ export default function ChartViewer({ doc, sizes, chart, linked, counters, link,
   linked: ChartFrame[]
   counters: Counter[]
   link: ChartLink
+  // The pieces of the symbol key marked in this version of the PDF, in order.
+  legends?: ChartFrame[]
+  legendOpen?: boolean
+  // «Symboler»; left out before migration 043.
+  onSymbols?: () => void
   onStep: (counterId: string, delta: number) => void
   onEditStart: () => void
   onSwitch: (chartId: string) => void
@@ -63,185 +89,54 @@ export default function ChartViewer({ doc, sizes, chart, linked, counters, link,
   onClose: () => void
 }) {
   const wakeLock = useWakeLock(true)
-  const stageRef = useRef<HTMLDivElement>(null)
-  const baseSlot = useRef<HTMLDivElement>(null)
-  const detailSlot = useRef<HTMLDivElement>(null)
-  const [stage, setStage] = useState<{ w: number; h: number } | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState(false)
 
   const page = sizes[chart.page - 1]
   const quad = useMemo(() => chartQuad(chart), [chart])
   const region = useMemo(() => chartRegion(quad, chart.rows, page ?? { width: 1, height: 1 }), [quad, chart.rows, page])
-  const layout: Layout | null = stage && page ? layoutFor(stage.w, stage.h, region, page) : null
+  const tiles = useMemo((): Tile[] => (page ? [{ page: chart.page, size: page, region }] : []), [chart.page, page, region])
+  const ratio = page ? (region.h * page.height) / (region.w * page.width) : 1
   const counter = counters.find(c => c.id === link.counter_id)
   const pos = chartPosition(link, counter?.value, chart.rows)
   // The band's content y where it is held still: see holdAt.
   const bandY = (row: number, l: Layout, v: View) =>
     rowMiddle(quad, chart.rows, row, holdAt(link.flat, l, v, quad, chart.rows, row, region), region, l)
 
-  // A new chart or a new stage size (the phone turned) starts fitted again.
-  const viewKey = layout ? `${chart.id}|${layout.vw}|${layout.vh}` : ''
-  const [viewState, setViewState] = useState<{ key: string; view: View } | null>(null)
-  if (layout && viewState?.key !== viewKey) {
-    setViewState({ key: viewKey, view: initialView(layout, pos.kind === 'row' ? bandY(pos.row, layout, { scale: 1, tx: 0, ty: 0 }) : null) })
-  }
-  const view = viewState?.key === viewKey ? viewState.view : null
-  const setView = (f: (v: View) => View) => setViewState(s => (s ? { key: s.key, view: f(s.view) } : s))
-  // The view the sharp canvas is drawn for, once the fingers have been still a moment.
-  const [settled, setSettled] = useState<View | null>(null)
-  const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const latestView = useRef(view)
-  useLayoutEffect(() => { latestView.current = view })
-  function settleSoon() {
-    if (settleTimer.current) clearTimeout(settleTimer.current)
-    settleTimer.current = setTimeout(() => setSettled(latestView.current), SETTLE_MS)
-  }
-  useEffect(() => () => { if (settleTimer.current) clearTimeout(settleTimer.current) }, [])
+  // A new chart or a new width (the phone turned) starts fitted again. The key opening or
+  // closing above only changes the height: the zoom and the place sideways stay, and the band
+  // moves only as much as it takes to show.
+  const z = useZoomStage({
+    ratio,
+    viewKey: chart.id,
+    initial: l => initialView(l, pos.kind === 'row' ? bandY(pos.row, l, { scale: 1, tx: 0, ty: 0 }) : null),
+    onHeight: (v, l) => {
+      if (pos.kind !== 'row') return clampView(v, l)
+      const y = bandY(pos.row, l, v)
+      const half = ((rowHeight(quad, chart.rows) / region.h) * l.ch) / 2
+      return keepBandVisible(v, l, y - half, y + half)
+    },
+  })
+  const { layout, view, setView, settleSoon } = z
 
+  const rootRef = useRef<HTMLDivElement>(null)
+  useBlockSafariZoom(rootRef)
+
+  // The room under the bars, for the key's share of it.
+  const areaRef = useRef<HTMLDivElement>(null)
+  const [area, setArea] = useState<{ w: number; h: number } | null>(null)
   useLayoutEffect(() => {
-    const el = stageRef.current
+    const el = areaRef.current
     if (!el) return
-    const ro = new ResizeObserver(() => setStage({ w: el.clientWidth, h: el.clientHeight }))
+    const ro = new ResizeObserver(() => setArea({ w: el.clientWidth, h: el.clientHeight }))
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
-
-  // ---- Drawing ----
-  const base = useRef<Drawn | null>(null)
-  const detail = useRef<Drawn | null>(null)
-  const cw = layout?.cw ?? 0
-  useEffect(() => {
-    if (!cw || !page) return
-    let cancelled = false
-    let task: RenderTask | null = null
-    const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP)
-    const target = (cw / (region.w * page.width)) * dpr * BASE_HEADROOM
-    const room = Math.min(DETAIL_MAX, CANVAS_BUDGET - pageCanvasPixels())
-    const scale = cappedScale(target, page, region, room)
-    void (room < MIN_PX ? Promise.resolve(null) : draw(doc, chart.page, page, region, scale, t => { task = t })).then(canvas => {
-      if (cancelled) { if (canvas) free(canvas); return }
-      if (!canvas) { setError('Diagrammet kunne ikke vises. Lukk og prøv igjen.'); return }
-      if (!baseSlot.current) { free(canvas); return }
-      canvas.className = 'absolute inset-0 block w-full h-full'
-      baseSlot.current.replaceChildren(canvas)
-      if (base.current) free(base.current.canvas)
-      base.current = { canvas, scale, rect: region }
-      setError(null)
-    })
-    return () => { cancelled = true; task?.cancel() }
-  }, [doc, chart.page, page, region, cw])
-
-  useEffect(() => {
-    if (!settled || !layout || !page || !base.current) return
-    let cancelled = false
-    let task: RenderTask | null = null
-    const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP)
-    const wanted = (layout.cw / (region.w * page.width)) * dpr * settled.scale
-    const dropDetail = () => { if (detail.current) { free(detail.current.canvas); detail.current = null } }
-    if (wanted <= base.current.scale * 1.2) { dropDetail(); return }
-    const vis = growRect(visibleRegion(settled, layout), DETAIL_MARGIN)
-    if (vis.w <= 0 || vis.h <= 0) return
-    const rect = { x: region.x + vis.x * region.w, y: region.y + vis.y * region.h, w: vis.w * region.w, h: vis.h * region.h }
-    const basePx = base.current.canvas.width * base.current.canvas.height
-    const room = Math.min(DETAIL_MAX, CANVAS_BUDGET - pageCanvasPixels() - basePx)
-    if (room < MIN_PX) return
-    const scale = cappedScale(wanted, page, rect, room)
-    void draw(doc, chart.page, page, rect, scale, t => { task = t }).then(canvas => {
-      if (!canvas) return
-      if (cancelled || !detailSlot.current) { free(canvas); return }
-      canvas.className = 'absolute block'
-      canvas.style.left = `${vis.x * 100}%`
-      canvas.style.top = `${vis.y * 100}%`
-      canvas.style.width = `${vis.w * 100}%`
-      canvas.style.height = `${vis.h * 100}%`
-      detailSlot.current.replaceChildren(canvas)
-      if (detail.current) free(detail.current.canvas)
-      detail.current = { canvas, scale, rect }
-    })
-    return () => { cancelled = true; task?.cancel() }
-    // The layout is read for the settled view; a new layout comes with a new settled view.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settled, doc, chart.page, page, region])
-
-  // Another chart: its canvases are drawn anew.
-  useEffect(() => () => {
-    if (base.current) free(base.current.canvas)
-    if (detail.current) free(detail.current.canvas)
-    base.current = null
-    detail.current = null
-  }, [chart.id])
-
-  // ---- Gestures: one finger pans, two zoom around their middle ----
-  const pointers = useRef(new Map<number, { x: number; y: number }>())
-  const pinch = useRef<{ dist: number; cx: number; cy: number } | null>(null)
-
-  function local(e: { clientX: number; clientY: number }) {
-    const el = stageRef.current!
-    const r = el.getBoundingClientRect()
-    // Inside the layer that undoes Safari's zoom, client px and the layer's px can differ.
-    const k = r.width ? el.clientWidth / r.width : 1
-    return { x: (e.clientX - r.left) * k, y: (e.clientY - r.top) * k }
-  }
-
-  function pinchState() {
-    const [a, b] = [...pointers.current.values()]
-    return { dist: Math.hypot(a.x - b.x, a.y - b.y), cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2 }
-  }
-
-  function onPointerDown(e: React.PointerEvent<HTMLDivElement>) {
-    try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* pointer already gone */ }
-    pointers.current.set(e.pointerId, local(e))
-    pinch.current = pointers.current.size === 2 ? pinchState() : null
-  }
-
-  function onPointerMove(e: React.PointerEvent<HTMLDivElement>) {
-    const prev = pointers.current.get(e.pointerId)
-    if (!prev || !layout) return
-    const p = local(e)
-    pointers.current.set(e.pointerId, p)
-    if (pointers.current.size === 1) {
-      setView(v => panBy(v, p.x - prev.x, p.y - prev.y, layout))
-    } else if (pointers.current.size === 2 && pinch.current) {
-      const now = pinchState()
-      const before = pinch.current
-      pinch.current = now
-      setView(v => zoomAt(panBy(v, now.cx - before.cx, now.cy - before.cy, layout), before.dist ? now.dist / before.dist : 1, now.cx, now.cy, layout))
-    }
-    settleSoon()
-  }
-
-  function onPointerEnd(e: React.PointerEvent<HTMLDivElement>) {
-    pointers.current.delete(e.pointerId)
-    pinch.current = pointers.current.size === 2 ? pinchState() : null
-    settleSoon()
-  }
-
-  function onWheel(e: React.WheelEvent<HTMLDivElement>) {
-    if (!layout) return
-    const p = local(e)
-    if (e.ctrlKey) setView(v => zoomAt(v, Math.exp(-e.deltaY * 0.01), p.x, p.y, layout))
-    else setView(v => panBy(v, -e.deltaX, -e.deltaY, layout))
-    settleSoon()
-  }
-
-  // Safari's own pinch would zoom the whole page under the layer, which then follows a frame
-  // late and lets the PDF show along an edge; touch-action alone has not always stopped it.
-  // On the whole view, so a pinch that starts on a bar is stopped too.
-  const rootRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const el = rootRef.current
-    if (!el) return
-    const stop = (e: Event) => e.preventDefault()
-    const touch = (e: TouchEvent) => { if (e.touches.length > 1) e.preventDefault() }
-    el.addEventListener('gesturestart', stop)
-    el.addEventListener('gesturechange', stop)
-    el.addEventListener('touchmove', touch, { passive: false })
-    return () => {
-      el.removeEventListener('gesturestart', stop)
-      el.removeEventListener('gesturechange', stop)
-      el.removeEventListener('touchmove', touch)
-    }
-  }, [])
+  const showLegend = legendOpen && legends.length > 0
+  const legendRatio = useMemo(() => stackTiles(legends.flatMap(c => {
+    const size = sizes[c.page - 1]
+    return size ? [{ region: legendRegion(chartQuad(c), size), page: size }] : []
+  })).ratio, [legends, sizes])
+  const legendHeight = showLegend && area ? legendPaneHeight(area.w, area.h, legendRatio) : 0
 
   // ---- + and − ----
   function step(delta: number) {
@@ -287,6 +182,10 @@ export default function ChartViewer({ doc, sizes, chart, linked, counters, link,
               ))}
             </div>
           ) : <p className="flex-1 min-w-0 truncate text-sm font-medium text-stone-800">{chart.label}</p>}
+          {onSymbols && (
+            <button onClick={onSymbols} aria-pressed={showLegend} data-chart-symbols
+              className={`h-10 px-3 rounded-xl border text-sm shrink-0 ${showLegend ? 'bg-stone-800 text-white border-stone-800' : 'bg-white text-stone-800 border-stone-300'}`}>Symboler</button>
+          )}
           <button onClick={onShowInPdf} className={btn}>Vis i oppskriften</button>
         </div>
         <div className="flex items-center gap-2">
@@ -299,19 +198,13 @@ export default function ChartViewer({ doc, sizes, chart, linked, counters, link,
         </div>
       </div>
 
-      <div ref={stageRef} data-chart-stage className="relative flex-1 min-h-0 overflow-hidden"
-        style={{ touchAction: 'none' }}
-        onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}
-        onWheel={onWheel}>
-        {layout && view && (
-          <div data-chart-content className="absolute left-0 top-0 bg-white shadow"
-            style={{ width: layout.cw, height: layout.ch, transform: `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})`, transformOrigin: '0 0' }}>
-            <div ref={baseSlot} className="absolute inset-0" />
-            <div ref={detailSlot} className="absolute inset-0" />
-            <ChartViewerOverlay quad={quad} rows={chart.rows} pos={pos} region={region} layout={layout} />
-          </div>
-        )}
-        {error && <p role="alert" className="absolute inset-x-4 top-4 px-3 py-2 rounded-xl bg-red-700 text-white text-sm">{error}</p>}
+      <div ref={areaRef} className="relative flex-1 min-h-0 flex flex-col">
+        {showLegend && <LegendPane doc={doc} sizes={sizes} legends={legends} height={legendHeight} />}
+        <ZoomStage z={z} doc={doc} tiles={tiles} rects={[FULL]} attrs={{ 'data-chart-stage': '' }} className="relative flex-1 min-h-0"
+          onError={setError}>
+          {layout && <ChartViewerOverlay quad={quad} rows={chart.rows} pos={pos} region={region} layout={layout} />}
+        </ZoomStage>
+        {error && <p role="alert" className="absolute inset-x-4 bottom-4 px-3 py-2 rounded-xl bg-red-700 text-white text-sm">Diagrammet kunne ikke vises. Lukk og prøv igjen.</p>}
       </div>
 
       <div className="shrink-0 bg-[#FAF7F4] border-t border-stone-300 px-4 pt-3 flex items-center justify-center gap-4"

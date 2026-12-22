@@ -93,3 +93,31 @@ describe('ChartViewer', () => {
     expect(two).toContain('Diagram B')
   })
 })
+
+describe('ChartViewer with the symbol key', () => {
+  const key = (id: string, y: number): ChartFrame => ({ ...chart(id, 'Symbolforklaring'), kind: 'legend', rows: 1, y, h: 0.05 })
+  const keys = [key('l1', 0.7), key('l2', 0.8)]
+  const view = (props: { legends?: ChartFrame[]; legendOpen?: boolean; onSymbols?: () => void }) => renderToStaticMarkup(
+    <ChartViewer doc={{} as PDFDocumentProxy} sizes={[{ width: 595, height: 842 }]} chart={a} linked={[a]}
+      counters={counters} link={{ id: 'l1', chart_id: 'ch1', counter_id: 'c1', start: 37, repeat: false, flat: false }}
+      onStep={() => {}} onEditStart={() => {}} onSwitch={() => {}} onShowInPdf={() => {}} onClose={() => {}} {...props} />,
+  )
+
+  it('has Symboler beside Vis i oppskriften, and none before migration 043', () => {
+    expect(view({ legends: keys, onSymbols: () => {} })).toMatch(/data-chart-symbols[^>]*>Symboler<\/button><button[^>]*>Vis i oppskriften/)
+    expect(view({ legends: keys })).not.toContain('Symboler')
+  })
+  it('shows the key above the chart when open, with a zoom of its own, and the chart below it', () => {
+    const open = view({ legends: keys, legendOpen: true, onSymbols: () => {} })
+    expect(open).toContain('aria-pressed="true"')
+    expect(open.indexOf('data-legend-stage')).toBeGreaterThan(-1)
+    expect(open.indexOf('data-legend-stage')).toBeLessThan(open.indexOf('data-chart-stage'))
+    expect(open).toMatch(/data-legend-stage[^>]*style="touch-action:none"/)
+    const closed = view({ legends: keys, legendOpen: false, onSymbols: () => {} })
+    expect(closed).not.toContain('data-legend-stage')
+    expect(closed).toContain('aria-pressed="false"')
+  })
+  it('has nothing to show without pieces for this version of the PDF', () => {
+    expect(view({ legends: [], legendOpen: true, onSymbols: () => {} })).not.toContain('data-legend-stage')
+  })
+})

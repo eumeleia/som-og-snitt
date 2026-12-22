@@ -6,6 +6,7 @@ const sim = vi.hoisted(() => ({
   charts: [] as Record<string, unknown>[],
   quad: true,
   source: true,
+  kind: true,
   updates: [] as Record<string, unknown>[],
   upserts: [] as Record<string, unknown>[],
 }))
@@ -20,6 +21,7 @@ vi.mock('@supabase/supabase-js', () => ({
         if (st.op === 'upsert') { sim.upserts.push(st.payload!); return { error: null } }
         if (st.cols === 'quad') return sim.quad ? { data: [], error: null } : missing
         if (st.cols === 'source') return sim.source ? { data: [], error: null } : missing
+        if (st.cols === 'kind') return sim.kind ? { data: [], error: null } : missing
         return { data: sim.charts, error: null }
       }
       const q = {
@@ -39,13 +41,13 @@ vi.mock('@supabase/supabase-js', () => ({
 const { POST } = await import('./route')
 const ID = '0b6f5a54-3c1e-4c1b-9a7e-2f6a0b1c2d3e'
 const body = { id: ID, label: 'Diagram A', page: 3, x: 0.1, y: 0.2, w: 0.5, h: 0.3, rows: 24, pdf_sha256: 'a'.repeat(64) }
-const post = () => POST(
-  new NextRequest('https://app.test/api/strikk/oppskrifter/r1/charts', { method: 'POST', body: JSON.stringify(body) }),
+const post = (extra: Record<string, unknown> = {}) => POST(
+  new NextRequest('https://app.test/api/strikk/oppskrifter/r1/charts', { method: 'POST', body: JSON.stringify({ ...body, ...extra }) }),
   { params: Promise.resolve({ id: 'r1' }) } as never,
 )
 const row = { ...body, oppskrift_id: 'r1', sort_order: 0, quad: null }
 
-beforeEach(() => { sim.charts = []; sim.quad = true; sim.source = true; sim.updates = []; sim.upserts = [] })
+beforeEach(() => { sim.charts = []; sim.quad = true; sim.source = true; sim.kind = true; sim.updates = []; sim.upserts = [] })
 
 describe('POST /api/strikk/oppskrifter/[id]/charts', () => {
   it('makes a frame from Claude Code Maria’s own when she saves it, settled, keeping the note', async () => {
@@ -65,5 +67,32 @@ describe('POST /api/strikk/oppskrifter/[id]/charts', () => {
     expect(sim.upserts[0]).not.toHaveProperty('source')
     expect(sim.upserts[0]).not.toHaveProperty('review')
     expect(sim.upserts[0]).not.toHaveProperty('quad')
+  })
+})
+
+describe('POST with the symbol key (migration 043)', () => {
+  it('saves a piece of the key as a legend with rows 1, and a chart as a chart', async () => {
+    expect((await post({ kind: 'legend', label: 'Symbolforklaring', rows: 7 })).status).toBe(200)
+    expect(sim.upserts[0]).toMatchObject({ kind: 'legend', rows: 1, source: 'manual' })
+    expect((await post({ id: '1c7f6b65-4d2f-4d2c-8b8f-3a7b1c2d3e4f' })).status).toBe(200)
+    expect(sim.upserts[1]).toMatchObject({ kind: 'chart', rows: 24 })
+  })
+  it('says which migration is missing for a legend, and saves a chart as before without the column', async () => {
+    sim.kind = false
+    const res = await post({ kind: 'legend' })
+    expect(res.status).toBe(409)
+    expect((await res.json()).error).toContain('043')
+    expect(sim.upserts).toEqual([])
+    expect((await post()).status).toBe(200)
+    expect(sim.upserts[0]).not.toHaveProperty('kind')
+  })
+  it('never turns a chart into a piece of the key, or a piece of the key into a chart', async () => {
+    sim.charts = [{ ...row, source: 'manual', kind: 'chart' }]
+    expect((await post({ kind: 'legend' })).status).toBe(400)
+    sim.charts = [{ ...row, source: 'manual', kind: 'legend', rows: 1 }]
+    expect((await post()).status).toBe(400)
+    expect((await post({ kind: 'legend' })).status).toBe(200)
+    expect(sim.updates[0]).toMatchObject({ kind: 'legend', rows: 1 })
+    expect(sim.updates).toHaveLength(1)
   })
 })

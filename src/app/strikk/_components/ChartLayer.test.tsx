@@ -7,7 +7,7 @@ import { quadFromRect, type Quad } from '../_lib/chart-quad'
 const frame = { x: 0.1, y: 0.2, w: 0.5, h: 0.4 }
 const quad = quadFromRect(frame)
 const item = (pos: ChartItem['pos'], text = 'Diagram A'): ChartItem => ({ id: 'ch1', frame, quad, rows: 4, text, pos })
-const html = (items: ChartItem[], edit: { quad: Quad | null; rows: number; zoom: number } | null = null) =>
+const html = (items: ChartItem[], edit: { quad: Quad | null; rows: number; lines?: boolean; zoom: number } | null = null) =>
   renderToStaticMarkup(<ChartLayer aspect={1} items={items} edit={edit} onTap={() => {}} />)
 // Whether a point is darkened: inside the dim path by the even-odd rule, read from its
 // d attribute (sub-paths «Mx,y Lx,y … Z»), apart from the code that builds it.
@@ -67,6 +67,13 @@ describe('ChartLayer', () => {
     const out = html([], { quad, rows: 4, zoom: 1 })
     expect(out.match(/<line /g)).toHaveLength(3)
     expect(out.match(/data-chart-corner/g)).toHaveLength(4)
+  })
+
+  it('draws a piece of the symbol key being marked with its corners and no row lines', () => {
+    const out = html([], { quad, rows: 1, lines: false, zoom: 1 })
+    expect(out).not.toContain('<line ')
+    expect(out.match(/data-chart-corner/g)).toHaveLength(4)
+    expect(out).toContain('data-chart-edit')
   })
 
   it('follows a slanted frame and keeps the handles the same size on screen when zoomed', () => {

@@ -3,7 +3,7 @@
 // The sheets of Diagrammer: the list of the recipe's charts, the panel for marking one, and
 // the choice of counter for a chart in this project.
 import { useEffect, useRef, useState } from 'react'
-import { MAX_ROWS, type ChartFrame } from '../_lib/charts'
+import { MAX_ROWS, MIGRATION_043, chartsOf, legendsOf, type ChartFrame } from '../_lib/charts'
 import type { ChartLink, Counter } from '../_lib/markup-ops'
 
 const sheetCls = 'absolute inset-x-0 bottom-0 z-30 pointer-events-auto max-h-[70%] overflow-y-auto bg-[#FAF7F4] rounded-t-2xl border-t border-stone-300 shadow-[0_-4px_16px_rgba(0,0,0,0.08)] px-4 pt-1'
@@ -33,8 +33,26 @@ function Sheet({ label, onClose, children }: { label: string; onClose: () => voi
   )
 }
 
-export function ChartsSheet({ charts, pdfSha, online, error, onOpen, onEdit, onDelete, onNew, onClose }: {
-  charts: ChartFrame[]
+// What Claude Code or the recipe says about a frame: «Trenger deg» and the note.
+function FrameNotes({ c }: { c: ChartFrame }) {
+  return (
+    <>
+      {c.review && (
+        <p data-chart-review className="text-xs text-amber-800 break-words">
+          <span className="font-medium">Trenger deg:</span> {c.review}
+        </p>
+      )}
+      {c.note && <p data-chart-note className="text-xs text-stone-600 break-words">{c.note}</p>}
+    </>
+  )
+}
+
+export function ChartsSheet({ frames, legendsEnabled, pdfSha, online, error, onOpen, onEdit, onDelete, onNew, onNewLegend, onClose }: {
+  // Every frame of the recipe: the charts are listed under Diagrammer, the pieces of the
+  // symbol key under Symbolforklaring.
+  frames: ChartFrame[]
+  // Migration 043 has run.
+  legendsEnabled: boolean
   // Null while the PDF's checksum is still being worked out.
   pdfSha: string | null
   online: boolean
@@ -43,8 +61,11 @@ export function ChartsSheet({ charts, pdfSha, online, error, onOpen, onEdit, onD
   onEdit: (c: ChartFrame) => void
   onDelete: (c: ChartFrame) => void
   onNew: () => void
+  onNewLegend: () => void
   onClose: () => void
 }) {
+  const charts = chartsOf(frames)
+  const legends = legendsOf(frames)
   return (
     <Sheet label="Diagrammer" onClose={onClose}>
       <p className="text-sm font-medium text-stone-800 mb-1">Diagrammer</p>
@@ -60,12 +81,7 @@ export function ChartsSheet({ charts, pdfSha, online, error, onOpen, onEdit, onD
                 <span className="flex-1 min-w-0 truncate text-sm font-medium text-stone-800">{c.label}</span>
                 <span className="shrink-0 text-xs text-stone-500 tabular-nums">Side {c.page} · {c.rows} rader</span>
               </div>
-              {c.review && (
-                <p data-chart-review className="text-xs text-amber-800 break-words">
-                  <span className="font-medium">Trenger deg:</span> {c.review}
-                </p>
-              )}
-              {c.note && <p data-chart-note className="text-xs text-stone-600 break-words">{c.note}</p>}
+              <FrameNotes c={c} />
               {other ? (
                 <div className="flex items-center gap-2">
                   <span className="flex-1 text-xs text-amber-800">Markert i en annen versjon av PDF-en</span>
@@ -84,12 +100,45 @@ export function ChartsSheet({ charts, pdfSha, online, error, onOpen, onEdit, onD
         })}
       </ul>
       <button onClick={onNew} disabled={!online || pdfSha === null} className={`${primary} w-full mt-2`}>Marker nytt diagram</button>
+
+      <section data-legend-section aria-label="Symbolforklaring" className="mt-5">
+        <p className="text-sm font-medium text-stone-800 mb-1">Symbolforklaring</p>
+        {!legendsEnabled ? (
+          <p className="text-xs text-stone-600 py-1 break-words">{MIGRATION_043}</p>
+        ) : (
+          <>
+            {legends.length === 0 && <p className="text-sm text-stone-500 py-2">Ingen symbolforklaring markert ennå.</p>}
+            <ul className="flex flex-col">
+              {legends.map(c => {
+                const other = pdfSha !== null && c.pdf_sha256 !== pdfSha
+                return (
+                  <li key={c.id} data-legend-row={c.id} className="py-2 border-t border-stone-200 flex flex-col gap-1.5">
+                    <div className="flex items-baseline gap-2">
+                      <span className="flex-1 min-w-0 truncate text-sm font-medium text-stone-800">{c.label}</span>
+                      <span className="shrink-0 text-xs text-stone-500 tabular-nums">Side {c.page}</span>
+                    </div>
+                    <FrameNotes c={c} />
+                    <div className="flex items-center gap-2">
+                      {other && <span className="flex-1 text-xs text-amber-800">Markert i en annen versjon av PDF-en</span>}
+                      <button onClick={() => onEdit(c)} disabled={!online || pdfSha === null} className={small}>{other ? 'Marker på nytt' : 'Endre'}</button>
+                      <button onClick={() => onDelete(c)} disabled={!online} className={`${small} text-red-700`}>Slett</button>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+            <button onClick={onNewLegend} disabled={!online || pdfSha === null} className={`${secondary} w-full mt-2`}>Marker symbolforklaring</button>
+          </>
+        )}
+      </section>
     </Sheet>
   )
 }
 
-export function ChartEditPanel({ isNew, label, rows, hasFrame, busy, error, finding, found, onFind, onLabel, onRows, onSave, onCancel, onHeight }: {
+export function ChartEditPanel({ isNew, legend = false, label, rows, hasFrame, busy, error, finding, found, onFind, onLabel, onRows, onSave, onCancel, onHeight }: {
   isNew: boolean
+  // A piece of the symbol key: no rows and no «Finn rutene», since it is no grid.
+  legend?: boolean
   label: string
   rows: number
   hasFrame: boolean
@@ -122,17 +171,22 @@ export function ChartEditPanel({ isNew, label, rows, hasFrame, busy, error, find
   }, [onHeight])
   const set = (n: number) => onRows(Math.min(MAX_ROWS, Math.max(1, n)))
   return (
-    <div ref={ref} role="dialog" aria-label={isNew ? 'Nytt diagram' : 'Endre diagram'} data-chart-edit-panel
+    <div ref={ref} role="dialog" data-chart-edit-panel
+      aria-label={legend ? (isNew ? 'Ny symbolforklaring' : 'Endre symbolforklaring') : isNew ? 'Nytt diagram' : 'Endre diagram'}
       className="absolute inset-x-0 bottom-0 z-30 pointer-events-auto bg-[#FAF7F4] rounded-t-2xl border-t border-stone-300 shadow-[0_-4px_16px_rgba(0,0,0,0.08)] px-4 pt-3 flex flex-col gap-2.5"
       style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 12px)' }}>
       <p className="text-xs text-stone-600">
-        {hasFrame
-          ? 'Dra hvert hjørne til hjørnet av rutenettet, også på skrå. Zoom inn for å finjustere. Still radene til linjene ligger på rutelinjene.'
-          : 'Dra en ramme rundt diagrammet med én finger. To fingre blar og zoomer.'}
+        {legend
+          ? hasFrame
+            ? 'Dra hvert hjørne til hjørnet av forklaringen, også på skrå. Zoom inn for å finjustere. Står forklaringen flere steder, marker hver bit for seg.'
+            : 'Dra en ramme rundt symbolforklaringen med én finger. To fingre blar og zoomer.'
+          : hasFrame
+            ? 'Dra hvert hjørne til hjørnet av rutenettet, også på skrå. Zoom inn for å finjustere. Still radene til linjene ligger på rutelinjene.'
+            : 'Dra en ramme rundt diagrammet med én finger. To fingre blar og zoomer.'}
       </p>
       <div className="flex items-center gap-2">
         <input aria-label="Navn" className={`${inputCls} flex-1 min-w-0`} value={label} onChange={e => onLabel(e.target.value)} />
-        <div className="shrink-0 flex items-center gap-1">
+        {!legend && <div className="shrink-0 flex items-center gap-1">
           <button type="button" aria-label="Færre rader" onClick={() => set(rows - 1)} className="w-10 h-10 rounded-lg border border-stone-300 bg-white text-xl leading-none">−</button>
           <input aria-label="Antall rader" inputMode="numeric" value={rowText}
             onChange={e => {
@@ -143,7 +197,7 @@ export function ChartEditPanel({ isNew, label, rows, hasFrame, busy, error, find
             onBlur={() => setRowText(String(rows))}
             className="w-14 h-10 text-center border border-stone-200 rounded-lg text-base bg-white tabular-nums" />
           <button type="button" aria-label="Flere rader" onClick={() => set(rows + 1)} className="w-10 h-10 rounded-lg border border-stone-300 bg-white text-xl leading-none">+</button>
-        </div>
+        </div>}
       </div>
       {(finding || found) && (
         <p role="status" data-chart-find className={`text-sm ${found?.warn ? 'text-amber-800' : 'text-stone-700'}`}>
@@ -152,7 +206,7 @@ export function ChartEditPanel({ isNew, label, rows, hasFrame, busy, error, find
       )}
       {error && <p role="alert" className="text-xs text-red-700 break-words">{error}</p>}
       <div className="flex justify-end gap-2">
-        <button onClick={onFind} disabled={!hasFrame || finding} className={`${secondary} mr-auto`}>Finn rutene</button>
+        {!legend && <button onClick={onFind} disabled={!hasFrame || finding} className={`${secondary} mr-auto`}>Finn rutene</button>}
         <button onClick={onCancel} className={secondary}>Avbryt</button>
         <button onClick={onSave} disabled={!hasFrame || !label.trim() || busy} className={primary}>{busy ? 'Lagrer …' : 'Lagre'}</button>
       </div>
