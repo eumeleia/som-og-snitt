@@ -61,6 +61,30 @@ til de radene på rutenettets egne linjer.
 - `none_reason`: når `charts` er tom, en kort grunn («bare en størrelsestabell», «glattstrikk
   uten mønster»).
 
+## Faste valg
+
+Slik er alle rundene lest, så følg det samme:
+- Deler som står side om side i ett rutenett og strikkes som én enhet («strikk diagram A4-A5»),
+  er ett diagram med navnet slik oppskriften skriver det («A4-A5»).
+- Et diagram tegnet både i farger og i symboler: ta med begge, med «(farger)» og «(symboler)»
+  bak navnet.
+- Samme diagram tegnet på nytt for en annen størrelse: ta bare med den første tegningen, og legg
+  det som er nyttig fra kopien, i `note`.
+- Et hefte med flere modeller: legg modellens navn eller nummer i navnet, så hvert navn er unikt.
+- Finner ikke snap et blekt, uskarpt eller ujevnt tegnet rutenett, selv med rettet `box`: sett
+  `"snap": false` med en `box` målt fra rutelinjene, og sjekk den på kontrollbildet. Det er ikke
+  i seg selv en grunn til `review`. Er radene tegnet ulikt høye, slik at de jevne radlinjene
+  bommer med mer enn en tredjedels rad, skal det ha `review` som sier hvilke rader og hvor mye.
+- En side som er snudd 90 grader: `corners` i diagrammets egen leseretning, `"snap": false`, og
+  `review` om at Maria må sjekke at båndet går langs radene.
+- Nevner teksten et diagram som ikke står på noen `side-N.png`, lag bilder av de andre sidene fra
+  `strikk/diagrammer/pdf/<sha>.pdf` før du slår fast at det mangler. Står det der, si fra med
+  sidenummeret, så siden kan legges til.
+- Mangler diagrammene i PDF-en (en nettutskrift uten bildene): skriv det i `none_reason`, eller i
+  `review` når noen av diagrammene finnes.
+- Skisser av hvordan ruter sys sammen, størrelsestabeller, målskisser, maskeillustrasjoner og
+  symbolforklaringer er ikke diagrammer.
+
 ## Slik gjør du det
 
 1. Les `tekst.txt` og se på hvert `side-N.png`. Skriv `svar.json`.
