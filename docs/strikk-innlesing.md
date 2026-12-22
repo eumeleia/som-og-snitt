@@ -1,13 +1,14 @@
 # Lese inn strikkeoppskrifter
 
-Fast instruks for Claude Code når Maria ber om å «lese inn nye strikkeoppskrifter».
-Uttrekket gjøres lokalt av Claude Code. Claude-API-et og `ANTHROPIC_API_KEY` brukes ikke,
-verken i appen eller her.
+Fast instruks for Claude Code når Maria ber om å «lese inn nye strikkeoppskrifter» eller
+«oppdatere oppskriftene». Uttrekket gjøres lokalt av Claude Code. Claude-API-et og
+`ANTHROPIC_API_KEY` brukes ikke, verken i appen eller her.
 
 Maria laster opp PDF-en i appen og fyller selv inn navn og hvem oppskriften er ment for.
 Oppskrifter som ikke er lest inn, er merket «Venter på Claude Code» i appen; de som er
 kontrollert, men har noe uklart i selve PDF-en, er merket «Trenger deg». Når hun ber om det,
-leser Claude Code oppskriftene inn, kontrollerer dem mot PDF-en og godkjenner dem (steg 1–7).
+leser Claude Code oppskriftene inn, kontrollerer dem mot PDF-en, godkjenner dem og markerer
+diagrammene og symbolforklaringene (steg 1–7).
 Maria går ikke gjennom oppskriftene selv; bare det som er reelt uklart i selve PDF-en, blir
 stående til henne med grunnen.
 
@@ -127,12 +128,15 @@ beholder målgruppen hennes, og tittelen endres ikke av innlesingen.
    tre garn fra katalogen med samme hovedfiber og tykkelse (`substitutes` i
    `src/app/strikk/_lib/yarns.ts`). Alternativer som ikke er koblet til katalogen, har ukjent
    status og vises som før.
-6b. **Diagrammene.** Når nye oppskrifter er lagret, finn diagrammene deres også, etter
-   `docs/strikk-diagrammer.md` (`charts.mjs scan`, så rundene). Skannet hopper over
-   oppskrifter som er gjort før, så bare de nye leses.
-7. **Avslutt** med antall lagret per runde, hvor mange som ble godkjent og hvilke som står
-   igjen til Maria med grunnen, nye garn i katalogen, tallene fra `yarns.mjs status`, og
-   listen i `strikk/innlesing/mangler-alle.json` over oppskrifter som ikke kunne hentes.
+6b. **Diagrammene og symbolforklaringene.** Gjøres alltid, uten at Maria ber om det. Når nye
+   oppskrifter er lagret, finn diagrammene og symbolforklaringene deres etter
+   `docs/strikk-diagrammer.md`: `charts.mjs scan`, så rundene, så `scan --legends` og `prepare --legends` for
+   oppskrifter der bare forklaringen mangler. Oppskrifter som er gjort før, hoppes over, så bare
+   de nye leses. Er det ingen nye oppskrifter, kjøres steget likevel.
+7. **Avslutt** med antall lagret per runde, hvor mange som ble godkjent og hvilke som står igjen
+   til Maria med grunnen, nye garn i katalogen, tallene fra `yarns.mjs status` og `charts.mjs
+   status`, og listen i `strikk/innlesing/mangler-alle.json` over oppskrifter som ikke kunne
+   hentes.
 
 Blir arbeidet stoppet, starter neste økt på steg 1. Det som er lagret, er «Til gjennomgang»
 og velges ikke igjen. For garn: mapper i `strikk/garn/runde-*` med `svar.json` uten

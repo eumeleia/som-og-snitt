@@ -27,13 +27,14 @@ oppskriften i to spalter fra ny side. Følg `docs/oppskrift-oppsett.md` (bygges 
 
 ## Strikk: lese inn oppskrifter
 
-Ber Maria om å «lese inn nye strikkeoppskrifter», følg `docs/strikk-innlesing.md`, også steget
-for garnkatalogen. Uttrekket gjøres lokalt av Claude Code; Claude-API-et brukes ikke i Strikk.
+Ber Maria om å «lese inn nye strikkeoppskrifter» eller «oppdatere oppskriftene», følg
+`docs/strikk-innlesing.md`, også stegene for garnkatalogen og for diagrammer og
+symbolforklaringer. Uttrekket gjøres lokalt av Claude Code; Claude-API-et brukes ikke i Strikk.
 
-## Strikk: finne diagrammene
+## Strikk: finne diagrammene og symbolforklaringene
 
-Ber Maria om å «finne diagrammene», følg `docs/strikk-diagrammer.md`. Rammer hun har laget selv,
-røres aldri. Ingen Claude-API.
+Ber Maria om å «finne diagrammene» eller «finne symbolforklaringene», følg
+`docs/strikk-diagrammer.md`. Rammer hun har laget selv, røres aldri. Ingen Claude-API.
 
 ## Strikk: registrere garnlageret
 

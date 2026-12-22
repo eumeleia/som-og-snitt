@@ -1,9 +1,13 @@
-// Claude Code finds the charts in the recipes and marks them in strikk_chart.
+// Claude Code finds the charts and the symbol keys in the recipes and marks them in
+// strikk_chart.
 // See docs/strikk-diagrammer.md.
 //   node --no-warnings --env-file=.env.local scripts/strikk/charts.mjs <command>
 //
 //   scan                       every recipe: pages with a grid → strikk/diagrammer/skann.json
+//   scan --legends             recipes with charts and no symbol key for that PDF: the pages
+//                              to read the key on → skann.json (legend_status, legend_pages)
 //   prepare [--size 20]        the next round → strikk/diagrammer/runde-N/
+//   prepare --legends          the next round of those → strikk/diagrammer/forklaring-N/
 //   snap runde-N [id]          frames in svar.json fastened to the grid, with control images
 //   save runde-N [--dry-run]   the round into strikk_chart, as source 'claude'
 //   status                     how far it has come
@@ -17,7 +21,7 @@ import { createClient } from '@supabase/supabase-js'
 import { checkRowNumbers, findGrid, gridRegion, pageHasGrid, pageToRegion, regionToPage } from '../../src/app/strikk/_lib/chart-grid.ts'
 import { normalizePageText } from '../../src/app/strikk/_lib/extraction.ts'
 import { APP_URL } from './lib.mjs'
-import { OUT, ROUND_SIZE, answerErrors, candidatePages, chartKey, finalCharts, firstSnapHit, nextRound, partOf, planFor, statusCounts, writePlan } from './charts-lib.mjs'
+import { OUT, ROUND_SIZE, answerErrors, candidatePages, chartKey, cutSides, finalCharts, finalLegends, firstSnapHit, kindOf, legendKey, legendPages, legendPlace, legendPlan, nextLegendRound, nextRound, partOf, planFor, statusCounts, touchesOnly, writePlan } from './charts-lib.mjs'
 
 const LEDGER = join(OUT, 'skann.json')
 const PDFS = join(OUT, 'pdf')
@@ -37,11 +41,17 @@ const readJson = (f, d) => (existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) 
 const writeJson = (f, v) => writeFileSync(f, JSON.stringify(v, null, 1))
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
 const missingColumn = e => e?.code === '42703'
+const MIGRATION_043 = 'Migrering 043 er ikke kjørt (supabase/migrations/043_strikk_chart_kind.sql): strikk_chart mangler kolonnen kind, så symbolforklaringer kan ikke skilles fra diagrammer. Ingenting er lagret.'
 
 async function allCharts() {
-  const { data, error } = await sb.from('strikk_chart').select('*')
-  if (error) throw new Error(`strikk_chart: ${error.message}`)
-  return data
+  // Supabase gives at most 1000 rows at a time.
+  const all = []
+  for (;;) {
+    const { data, error } = await sb.from('strikk_chart').select('*').order('id').range(all.length, all.length + 999)
+    if (error) throw new Error(`strikk_chart: ${error.message}`)
+    all.push(...data)
+    if (data.length < 1000) return all
+  }
 }
 
 async function columnExists(col) {
@@ -110,6 +120,7 @@ async function render(doc, page, scale, rect = { x: 0, y: 0, w: 1, h: 1 }) {
 // ---- scan ----
 
 async function scan() {
+  if (process.argv.includes('--legends')) return scanLegends()
   mkdirSync(OUT, { recursive: true })
   const ledger = readJson(LEDGER, {})
   const { data: recipes, error } = await sb.from('strikk_oppskrift').select('id, title, designer, file_name, drive_file_id')
@@ -170,45 +181,129 @@ async function scan() {
   console.log(`Uten kandidatsider: ${entries.filter(e => e.status === 'none').length}. Hoppet over (egne rammer): ${entries.filter(e => e.status === 'skip-manual').length}. Feil: ${entries.filter(e => e.status === 'error').length}.`)
 }
 
+// ---- scan --legends ----
+
+const LEGEND_SKIP = { manual: 'Maria har markert forklaringen selv', done: 'forklaringen er lagret', read: 'lest før', waiting: 'venter allerede på en runde', 'no-charts': 'ingen diagrammer for denne PDF-en', 'no-sha': 'ikke skannet' }
+
+const legendDirs = () => dirsNamed(/^forklaring-\d+$/)
+const legendTaken = () => new Set(legendDirs().flatMap(d => readdirSync(join(OUT, d)).map(f => readJson(join(OUT, d, f, 'meta.json'), null)).filter(Boolean).map(m => `${m.id} ${m.sha}`)))
+
+async function scanLegends() {
+  if (!(await columnExists('kind'))) throw new Error(MIGRATION_043)
+  const ledger = readJson(LEDGER, null)
+  if (!ledger) throw new Error('Kjør scan først')
+  const frames = await allCharts()
+  const { data: recipes, error } = await sb.from('strikk_oppskrift').select('id, drive_file_id')
+  if (error) throw new Error(error.message)
+  const fileOf = new Map(recipes.map(r => [r.id, r.drive_file_id]))
+  const skipped = {}
+  let fresh = 0, newer = 0, failed = 0
+  for (const [id, e] of Object.entries(ledger)) {
+    const own = frames.filter(c => c.oppskrift_id === id)
+    const plan = legendPlan(e, own)
+    if (plan.action === 'skip') {
+      skipped[plan.reason] = (skipped[plan.reason] ?? 0) + 1
+      // Marked by Maria since the entry was put in the queue: out of it.
+      if (plan.reason === 'manual' && e.legend_status !== 'manual') { ledger[id] = { ...e, legend_status: 'manual' }; writeJson(LEDGER, ledger) }
+      continue
+    }
+    const tag = e.title ?? id
+    try {
+      const fileId = e.file_id ?? fileOf.get(id)
+      if (!fileId) throw new Error('mangler fil i Disk')
+      const sha = await driveSha(fileId)
+      if (sha && sha !== e.sha) { newer++; console.log(`${tag}: ny versjon av PDF-en; kjør scan først`); continue }
+      const { bytes } = await pdfBytes(fileId, e.sha)
+      const doc = await openPdf(bytes)
+      const texts = []
+      for (let p = 1; p <= doc.numPages; p++) texts.push(await pageText(await doc.getPage(p)))
+      await doc.destroy()
+      const chartPages = own.filter(c => kindOf(c) === 'chart' && c.pdf_sha256 === e.sha).map(c => c.page)
+      const pages = legendPages(texts, chartPages, e.pages ?? [])
+      ledger[id] = { ...e, file_id: fileId, legend_status: 'candidates', legend_pages: pages }
+      writeJson(LEDGER, ledger)
+      fresh++
+      console.log(`${tag}: sider ${pages.join(', ')}`)
+    } catch (err) {
+      failed++
+      console.log(`${tag}: FEIL ${err.message}`)
+    }
+  }
+  const taken = legendTaken()
+  const waiting = Object.entries(ledger).filter(([id, e]) => e.legend_status === 'candidates' && !taken.has(`${id} ${e.sha}`))
+  const pages = waiting.reduce((s, [, e]) => s + e.legend_pages.length, 0)
+  console.log(`\nFunnet nå: ${fresh}. Venter på lesing av symbolforklaringen: ${waiting.length} oppskrifter, ${pages} sider, ${Math.ceil(waiting.length / ROUND_SIZE)} runder på ${ROUND_SIZE}.`)
+  console.log(`Hoppet over: ${Object.entries(skipped).map(([k, n]) => `${n} ${LEGEND_SKIP[k] ?? k}`).join(', ') || 'ingen'}. Ny PDF-versjon: ${newer}. Feil: ${failed}.`)
+}
+
 // ---- prepare ----
 
-const roundDirs = () => (existsSync(OUT) ? readdirSync(OUT).filter(d => /^runde-\d+$/.test(d)) : [])
+const dirsNamed = re => (existsSync(OUT) ? readdirSync(OUT).filter(d => re.test(d)) : [])
+const roundDirs = () => dirsNamed(/^runde-\d+$/)
+
+// One recipe's folder in a round: every page as text, the given pages as images.
+async function writeRecipe(dir, r, pages, extra = {}) {
+  const rdir = join(dir, r.id)
+  mkdirSync(rdir)
+  const { bytes } = await pdfBytes(r.file_id, r.sha)
+  const doc = await openPdf(bytes)
+  const texts = [], images = {}, sizes = {}
+  for (let p = 1; p <= doc.numPages; p++) texts.push(await pageText(await doc.getPage(p)))
+  for (const p of pages) {
+    const page = await doc.getPage(p)
+    const base = page.getViewport({ scale: 1 })
+    const img = await render(doc, page, IMAGE_PX / Math.max(base.width, base.height))
+    writeFileSync(join(rdir, `side-${p}.png`), await img.canvas.encode('png'))
+    images[p] = { width: img.width, height: img.height }
+    sizes[p] = { width: base.width, height: base.height }
+  }
+  const page_count = doc.numPages
+  await doc.destroy()
+  writeFileSync(join(rdir, 'tekst.txt'), texts.map((t, i) => `--- Side ${i + 1} ---\n${t}`).join('\n\n'))
+  writeJson(join(rdir, 'meta.json'), { id: r.id, title: r.title, designer: r.designer, sha: r.sha, file_id: r.file_id, page_count, pages, images, sizes, ...extra })
+}
+
+function newRound(name, intro = '') {
+  const dir = join(OUT, name)
+  mkdirSync(dir)
+  writeFileSync(join(dir, 'INSTRUKS.md'), intro + readFileSync('scripts/strikk/chart-reading.md', 'utf8').replaceAll('runde-N', name))
+  return dir
+}
 
 async function prepare() {
   const ledger = readJson(LEDGER, null)
   if (!ledger) throw new Error('Kjør scan først')
   const sizeArg = process.argv.indexOf('--size')
   const size = sizeArg > 0 ? Number(process.argv[sizeArg + 1]) : ROUND_SIZE
+  if (process.argv.includes('--legends')) return prepareLegends(ledger, size)
   const taken = new Set(roundDirs().flatMap(d => readdirSync(join(OUT, d)).filter(f => ledger[f])))
   const round = nextRound(ledger, taken, size)
   if (!round.length) { console.log('Ingenting igjen: ingen oppskrifter med kandidatsider utenfor en runde.'); return }
-  const n = roundDirs().length + 1
-  const dir = join(OUT, `runde-${n}`)
-  mkdirSync(dir)
-  writeFileSync(join(dir, 'INSTRUKS.md'), readFileSync('scripts/strikk/chart-reading.md', 'utf8').replaceAll('runde-N', `runde-${n}`))
-  for (const r of round) {
-    const rdir = join(dir, r.id)
-    mkdirSync(rdir)
-    const { bytes } = await pdfBytes(r.file_id, r.sha)
-    const doc = await openPdf(bytes)
-    const texts = [], images = {}, sizes = {}
-    for (let p = 1; p <= doc.numPages; p++) {
-      const page = await doc.getPage(p)
-      texts.push(`--- Side ${p} ---\n${await pageText(page)}`)
-      if (!r.pages.includes(p)) continue
-      const base = page.getViewport({ scale: 1 })
-      const img = await render(doc, page, IMAGE_PX / Math.max(base.width, base.height))
-      writeFileSync(join(rdir, `side-${p}.png`), await img.canvas.encode('png'))
-      images[p] = { width: img.width, height: img.height }
-      sizes[p] = { width: base.width, height: base.height }
-    }
-    await doc.destroy()
-    writeFileSync(join(rdir, 'tekst.txt'), texts.join('\n\n'))
-    writeJson(join(rdir, 'meta.json'), { id: r.id, title: r.title, designer: r.designer, sha: r.sha, file_id: r.file_id, page_count: r.page_count, pages: r.pages, images, sizes })
-  }
+  const dir = newRound(`runde-${roundDirs().length + 1}`)
+  for (const r of round) await writeRecipe(dir, r, r.pages, { read_legends: true })
   const inRound = new Set(round.map(r => r.id))
   const left = Object.entries(ledger).filter(([id, e]) => e.status === 'candidates' && !taken.has(id) && !inRound.has(id)).length
   console.log(`${dir}: ${round.length} oppskrifter klare. ${Math.max(0, left)} med kandidatsider igjen etter denne runden.`)
+}
+
+const LEGEND_INTRO = `**I denne runden skal bare symbolforklaringen leses.** Diagrammene er lagret fra før og står i
+\`charts\` i \`meta.json\` (navn, side og hva oppskriften sier om dem). Skriv \`svar.json\` med bare
+\`legends\` og \`legends_none_reason\`, uten \`charts\`: diagrammene røres ikke. Det som står under om
+å finne og snappe diagrammer, gjelder ikke her.
+
+`
+
+async function prepareLegends(ledger, size) {
+  const all = nextLegendRound(ledger, legendTaken(), Infinity)
+  if (!all.length) { console.log('Ingenting igjen: ingen oppskrifter fra scan --legends utenfor en runde.'); return }
+  const charts = await allCharts()
+  const round = all.slice(0, size)
+  const dir = newRound(`forklaring-${legendDirs().length + 1}`, LEGEND_INTRO)
+  for (const r of round) {
+    const own = charts.filter(c => c.oppskrift_id === r.id && kindOf(c) === 'chart' && c.pdf_sha256 === r.sha)
+    await writeRecipe(dir, r, r.legend_pages, { legends_only: true, charts: own.map(c => ({ label: c.label, page: c.page, note: c.note ?? null })) })
+  }
+  console.log(`${dir}: ${round.length} oppskrifter klare. ${all.length - round.length} igjen etter denne runden (${Math.ceil((all.length - round.length) / ROUND_SIZE)} runder).`)
 }
 
 // ---- snap ----
@@ -276,6 +371,21 @@ async function controlImage(doc, page, size, frame, rows, agentFrame, file) {
   writeFileSync(file, await img.canvas.encode('png'))
 }
 
+// A piece of the symbol key: the page around the box, and which sides of the box cut through
+// something.
+async function legendControl(doc, page, size, frame, file) {
+  const region = gridRegion(frame, size)
+  const scale = IMAGE_PX / Math.max(region.w * size.width, region.h * size.height)
+  const img = await render(doc, page, scale, region)
+  const f = pageToRegion(frame, region, scale, size)
+  const cuts = cutSides(img.context.getImageData(0, 0, img.width, img.height), f)
+  img.context.strokeStyle = 'rgba(0, 150, 160, 0.9)'
+  img.context.lineWidth = 2
+  img.context.strokeRect(f.x, f.y, f.w, f.h)
+  writeFileSync(file, await img.canvas.encode('png'))
+  return cuts
+}
+
 async function snapRecipe(rdir) {
   const meta = readJson(join(rdir, 'meta.json'))
   const answer = readJson(join(rdir, 'svar.json'))
@@ -284,7 +394,7 @@ async function snapRecipe(rdir) {
   const { bytes } = await pdfBytes(meta.file_id, meta.sha)
   const doc = await openPdf(bytes)
   const out = []
-  for (const [i, c] of answer.charts.entries()) {
+  for (const [i, c] of (meta.legends_only ? [] : answer.charts).entries()) {
     const page = await doc.getPage(c.page)
     const size = meta.sizes[c.page]
     const img = meta.images[c.page]
@@ -304,13 +414,20 @@ async function snapRecipe(rdir) {
       : 'fant ikke rutenettet'
     console.log(`${meta.title} · ${c.label}: ${what} → ${image}`)
   }
+  // The key is not fastened to anything: the control image shows the box as it stands.
+  for (const [i, l] of (answer.legends ?? []).entries()) {
+    const image = `kontroll-forklaring-${i + 1}.png`
+    const cuts = await legendControl(doc, await doc.getPage(l.page), meta.sizes[l.page], legendPlace(l, meta.images[l.page]).frame, join(rdir, image))
+    out.push({ key: legendKey(l), label: l.label.trim(), page: l.page, cuts, image })
+    console.log(`${meta.title} · ${l.label.trim()}: ${cuts.length ? `rammen går gjennom noe ${cuts.join(', ')}` : 'rammen går klar av alt'} → ${image}`)
+  }
   await doc.destroy()
   writeJson(join(rdir, 'snap.json'), out)
   if (!existsSync(join(rdir, 'snap-1.json'))) writeJson(join(rdir, 'snap-1.json'), out)
 }
 
 async function snap() {
-  if (!arg || !existsSync(join(OUT, arg))) throw new Error('Oppgi runden, f.eks. runde-1')
+  if (!arg || !existsSync(join(OUT, arg))) throw new Error('Oppgi runden, f.eks. runde-1 eller forklaring-1')
   const dir = join(OUT, arg)
   const ids = arg2 ? [arg2] : readdirSync(dir).filter(d => existsSync(join(dir, d, 'svar.json')) && !existsSync(join(dir, d, 'lagret.json')))
   for (const id of ids) await snapRecipe(join(dir, id))
@@ -319,15 +436,18 @@ async function snap() {
 // ---- save ----
 
 async function save() {
-  if (!arg || !existsSync(join(OUT, arg))) throw new Error('Oppgi runden, f.eks. runde-1')
+  if (!arg || !existsSync(join(OUT, arg))) throw new Error('Oppgi runden, f.eks. runde-1 eller forklaring-1')
   const dir = join(OUT, arg)
   const hasSource = await columnExists('source')
   const hasQuad = await columnExists('quad')
   if (!hasSource && !dry) throw new Error('Migrering 042 er ikke kjørt (supabase/migrations/042_strikk_chart_source.sql). Ingenting er lagret.')
+  const hasKind = await columnExists('kind')
+  if (!hasKind && !dry) throw new Error(MIGRATION_043)
+  if (hasSource && !hasKind) console.log('Migrering 043 er ikke kjørt: bare sjekk, ingenting kan lagres ennå.')
   if (!hasSource) console.log('Migrering 042 er ikke kjørt: bare sjekk, ingenting kan lagres ennå.')
   const ledger = readJson(LEDGER, {})
   const charts = await allCharts()
-  const totals = { recipes: 0, charts: 0, firstHits: 0, needsYou: 0, none: 0, skipped: 0, invalid: 0 }
+  const totals = { recipes: 0, charts: 0, legends: 0, noLegends: 0, firstHits: 0, needsYou: 0, none: 0, skipped: 0, invalid: 0 }
   for (const id of readdirSync(dir).filter(d => existsSync(join(dir, d, 'meta.json')))) {
     const rdir = join(dir, id)
     const meta = readJson(join(rdir, 'meta.json'))
@@ -335,25 +455,41 @@ async function save() {
     if (!existsSync(join(rdir, 'svar.json'))) { console.log(`${meta.title}: mangler svar.json`); totals.invalid++; continue }
     const answer = readJson(join(rdir, 'svar.json'))
     const errors = answerErrors(answer, meta)
-    const final = errors.length ? { errors } : finalCharts(answer, readJson(join(rdir, 'snap.json'), []), meta, { quad: hasQuad })
-    if (final.errors) { console.log(`${meta.title}: FEIL ${final.errors.join('; ')}`); totals.invalid++; continue }
-    const plan = writePlan(charts.filter(c => c.oppskrift_id === id), meta.sha, final.charts, randomUUID)
-    if (plan.skip) {
-      console.log(`${meta.title}: hoppet over (${plan.skip === 'manual' ? 'Maria har egne rammer for denne versjonen' : 'allerede lagret'})`)
-      totals.skipped++
-      if (!dry) { writeJson(join(rdir, 'lagret.json'), { skipped: plan.skip, at: new Date().toISOString() }); ledger[id] = { ...ledger[id], status: plan.skip === 'manual' ? 'skip-manual' : 'saved' } }
+    const snaps = readJson(join(rdir, 'snap.json'), [])
+    const only = meta.legends_only === true
+    const final = errors.length ? { errors } : only ? { charts: [] } : finalCharts(answer, snaps, meta, { quad: hasQuad })
+    const key = errors.length ? { legends: null } : finalLegends(answer, snaps, meta, { quad: hasQuad })
+    const wrong = [...(final.errors ?? []), ...(key.errors ?? [])]
+    if (wrong.length) { console.log(`${meta.title}: FEIL ${wrong.join('; ')}`); totals.invalid++; continue }
+    const existing = charts.filter(c => c.oppskrift_id === id)
+    const plan = only ? { skip: 'legends-only' } : writePlan(existing, meta.sha, final.charts, randomUUID)
+    const keyPlan = key.legends ? writePlan(existing, meta.sha, key.legends, randomUUID, 'legend', plan.upsert?.length ?? 0) : { skip: 'not-read' }
+    if (!touchesOnly(plan, existing, 'chart') || !touchesOnly(keyPlan, existing, 'legend')) {
+      console.log(`${meta.title}: FEIL planen ville endre en ramme som ikke er Claude Codes egen av samme sort; ingenting lagret`)
+      totals.invalid++
       continue
     }
+    const why = { manual: 'Maria har egne rammer for denne versjonen', done: 'allerede lagret' }
+    if (plan.skip && !only) { console.log(`${meta.title}: diagrammene hoppet over (${why[plan.skip]})`); totals.skipped++ }
+    if (keyPlan.skip === 'not-read') console.log(`${meta.title}: svaret har ingen legends; symbolforklaringen tas med scan --legends`)
+    else if (keyPlan.skip) console.log(`${meta.title}: symbolforklaringen hoppet over (${why[keyPlan.skip]})`)
+    const saved = plan.skip ? [] : final.charts
+    const savedKey = keyPlan.skip ? [] : key.legends
     const firstSnaps = readJson(join(rdir, 'snap-1.json'), [])
-    const hits = final.charts.filter(c => firstSnapHit(c, firstSnaps)).length
-    const needs = final.charts.filter(c => c.review).length
-    totals.recipes++; totals.charts += final.charts.length; totals.firstHits += hits; totals.needsYou += needs
-    if (!final.charts.length) totals.none++
-    console.log(`${meta.title}: ${final.charts.length} diagrammer, ${hits} traff ved første snap, ${needs} «Trenger deg»${plan.delete.length ? `, erstatter ${plan.delete.length} eldre` : ''}`)
-    for (const c of final.charts.filter(c => c.review)) console.log(`  «${c.label}»: ${c.review}`)
+    const hits = saved.filter(c => firstSnapHit(c, firstSnaps)).length
+    const unsure = [...saved, ...savedKey].filter(c => c.review)
+    const remove = [...(plan.delete ?? []), ...(keyPlan.delete ?? [])]
+    const removeOf = { chart: plan.delete ?? [], legend: keyPlan.delete ?? [] }
+    if (!plan.skip || !keyPlan.skip) totals.recipes++
+    totals.charts += saved.length; totals.legends += savedKey.length; totals.firstHits += hits; totals.needsYou += unsure.length
+    if (!plan.skip && !saved.length) totals.none++
+    if (!keyPlan.skip && !savedKey.length && (only || saved.length)) totals.noLegends++
+    console.log(`${meta.title}: ${only ? '' : `${saved.length} diagrammer, ${hits} traff ved første snap, `}${savedKey.length} symbolforklaringer, ${unsure.length} «Trenger deg»${remove.length ? `, erstatter ${remove.length} eldre` : ''}`)
+    for (const c of unsure) console.log(`  «${c.label}»: ${c.review}`)
+    for (const s of snaps.filter(s => s.cuts?.length)) console.log(`  ${s.image}: rammen går gjennom noe ${s.cuts.join(', ')}`)
     if (dry) continue
     const now = new Date().toISOString()
-    const rows = plan.upsert.map(r => {
+    const rows = [...(plan.upsert ?? []), ...(keyPlan.upsert ?? [])].map(r => {
       const { quad, ...rest } = r
       return { ...rest, ...(hasQuad ? { quad } : {}), oppskrift_id: id, updated_at: now }
     })
@@ -361,16 +497,24 @@ async function save() {
       const { error } = await sb.from('strikk_chart').upsert(rows, { onConflict: 'id' })
       if (error) { console.log(`${meta.title}: lagring feilet: ${error.message}`); totals.invalid++; continue }
     }
-    if (plan.delete.length) {
-      // Only Claude Code's own frames are ever in plan.delete; the filter on source makes sure.
-      const { error } = await sb.from('strikk_chart').delete().in('id', plan.delete).eq('source', 'claude')
+    for (const [kind, ids] of Object.entries(removeOf)) {
+      if (!ids.length) continue
+      // Only Claude Code's own frames of this kind are ever in the plan; the filters make sure.
+      const { error } = await sb.from('strikk_chart').delete().in('id', ids).eq('source', 'claude').eq('kind', kind)
       if (error) console.log(`${meta.title}: sletting av eldre rammer feilet: ${error.message}`)
     }
-    writeJson(join(rdir, 'lagret.json'), { charts: rows.map(r => r.id), first_snap_hits: hits, needs_you: needs, at: now })
-    ledger[id] = { ...ledger[id], status: final.charts.length ? 'saved' : 'no-charts' }
+    writeJson(join(rdir, 'lagret.json'), { charts: rows.filter(r => r.kind === 'chart').map(r => r.id), legends: rows.filter(r => r.kind === 'legend').map(r => r.id), ...(plan.skip ? { skipped: plan.skip } : {}), first_snap_hits: hits, needs_you: unsure.length, at: now })
+    const entry = { ...ledger[id] }
+    if (!only) entry.status = plan.skip === 'manual' ? 'skip-manual' : plan.skip || saved.length ? 'saved' : 'no-charts'
+    // Read for this version of the PDF; a new version is scanned again, and then this is gone.
+    if (keyPlan.skip !== 'not-read' && entry.sha === meta.sha) {
+      entry.legend_status = keyPlan.skip === 'manual' ? 'manual' : keyPlan.skip || savedKey.length ? 'saved' : 'none'
+      entry.legends_none_reason = entry.legend_status === 'none' ? (answer.legends_none_reason?.trim() || null) : null
+    }
+    ledger[id] = entry
   }
   if (!dry) writeJson(LEDGER, ledger)
-  console.log(`\n${dry ? 'Sjekk (ingenting lagret)' : 'Lagret'}: ${totals.recipes} oppskrifter, ${totals.charts} diagrammer, ${totals.firstHits} traff ved første snap, ${totals.needsYou} «Trenger deg», ${totals.none} uten diagram, ${totals.skipped} hoppet over, ${totals.invalid} med feil.`)
+  console.log(`\n${dry ? 'Sjekk (ingenting lagret)' : 'Lagret'}: ${totals.recipes} oppskrifter, ${totals.charts} diagrammer, ${totals.firstHits} traff ved første snap, ${totals.legends} symbolforklaringer, ${totals.noLegends} med diagram uten symbolforklaring, ${totals.needsYou} «Trenger deg», ${totals.none} uten diagram, ${totals.skipped} hoppet over, ${totals.invalid} med feil.`)
 }
 
 // ---- status ----
@@ -382,6 +526,13 @@ async function status() {
   const left = Object.entries(ledger).filter(([id, e]) => e.status === 'candidates' && !taken.has(id)).length
   console.log(`Skannet: ${s.scanned}. Med diagram: ${s.withCharts}. Uten diagram: ${s.withoutCharts}. «Trenger deg»: ${s.needsYou}. Rammer fra en eldre PDF: ${s.olderPdf}.`)
   console.log(`Venter på lesing: ${s.waiting}, av dem ${left} utenfor en runde (${Math.ceil(left / ROUND_SIZE)} runder på ${ROUND_SIZE} igjen).`)
+  const legendTakenNow = legendTaken()
+  const legendLeft = Object.entries(ledger).filter(([id, e]) => e.legend_status === 'candidates' && !legendTakenNow.has(`${id} ${e.sha}`)).length
+  console.log(`\nMed symbolforklaring: ${s.withLegend} oppskrifter, ${s.legendsNeedYou} forklaringer med «Trenger deg». Uten symbolforklaring i PDF-en: ${s.noLegend}. Ikke lest ennå: ${s.legendWaiting}, av dem ${legendLeft} klare for prepare --legends (${Math.ceil(legendLeft / ROUND_SIZE)} runder).`)
+  if (s.missing.length) {
+    console.log('Mangler symbolforklaring:')
+    for (const m of s.missing) console.log(`  ${m.title}: ${m.reason}`)
+  }
 }
 
 const commands = { scan, prepare, snap, save, status }

@@ -1,14 +1,14 @@
-# Finne diagrammene i strikkeoppskrifter
+# Finne diagrammene og symbolforklaringene i strikkeoppskrifter
 
-Hver mappe her er én oppskrift. Finn diagrammene i den og skriv `svar.json` i mappa. Bruk bare
-egne verktøy. Claude-API-et og `ANTHROPIC_API_KEY` brukes ikke, og ingenting skrives til
-databasen herfra.
+Hver mappe her er én oppskrift. Finn diagrammene og symbolforklaringen i den og skriv `svar.json`
+i mappa. Bruk bare egne verktøy. Claude-API-et og `ANTHROPIC_API_KEY` brukes ikke, og ingenting
+skrives til databasen herfra.
 
 I mappa:
 - `meta.json`: tittel, designer, `pages` (sidene som er med som bilder), `images` (bredde og
   høyde i piksler for hvert `side-N.png`).
 - `tekst.txt`: teksten på alle sidene, med «--- Side N ---».
-- `side-N.png`: sidene der det kan stå et diagram. Andre sider er bare med som tekst.
+- `side-N.png`: sidene der det kan stå et diagram eller en symbolforklaring. Andre sider er bare med som tekst.
 
 ## Hva et diagram er
 
@@ -23,6 +23,33 @@ diagrammer. Er ett diagram delt over to sider, er hver del et eget diagram, og b
 Er et diagram en del av et større rutenett (diagram B er de nederste 12 omgangene av A), er
 begge diagrammer. Sett `box` for B rundt bare den delen og `rows` til 12. Snap kutter rammen
 til de radene på rutenettets egne linjer.
+
+## Hva en symbolforklaring er
+
+Det som forklarer rutene i diagrammene: symbolene med det de betyr («○ = kast»), rutefargene med
+fargenavnet («■ = mørk rose»), og rammer, streker og piler («rapport», «økeomgang»,
+«midtmaske»). Den kan hete Symbolforklaring, Tegnforklaring, Diagramforklaring, Symbols, Key eller
+Legend, eller stå uten overskrift ved siden av diagrammet. En fargeforklaring (rutefarger med
+garnfarge eller fargenummer) er også en symbolforklaring. I appen vises den over diagrammet når
+Maria trykker «Symboler», så rammen skal ha med alt hun trenger for å lese rutene, og ikke mer.
+
+- En ramme tar med alle forklaringene som står samlet, uten løpende oppskriftstekst imellom:
+  symbolene og fargene i samme blokk er én ramme. Står forklaringen flere steder (en for hvert
+  diagram, i to spalter med tekst imellom, over to sider), er hver bit en egen ramme, i
+  leserekkefølge.
+- Rammen går rundt hele forklaringen: alle symbolene og hele teksten, også linjer som er brutt,
+  og overskriften når den står rett over. La det være litt luft på alle sider. Ikke ta med selve
+  diagrammet, radnumrene eller vanlig oppskriftstekst.
+- En forklaring som står inne i eller tett på et diagram, rammes likevel for seg.
+- Er samme forklaring trykt flere ganger (på hver diagramside), ta bare med den første. Er
+  kopiene ulike, ta med alle.
+- Skriftlige forklaringer av hvordan diagrammet leses («leses nedenfra og opp, fra høyre på
+  rettsiden») tas med når de står sammen med symbolene. Står de for seg, legg dem i `note`.
+- Ikke symbolforklaring: en vanlig liste over forkortelser som ikke viser symbolene i diagrammet,
+  garnlisten, størrelsestabellen og teknikkbeskrivelser. Forklarer en forkortelsesliste bokstaver
+  som står i rutene, er den en symbolforklaring.
+- Ingenting gjettes. Mangler et symbol i forklaringen, eller står det symboler i diagrammet som
+  ikke er forklart noe sted i PDF-en, skriv det i `review` på forklaringen.
 
 ## svar.json
 
@@ -39,9 +66,15 @@ til de radene på rutenettets egne linjer.
       "review": null
     }
   ],
-  "none_reason": null
+  "none_reason": null,
+  "legends": [
+    { "label": "Symbolforklaring", "page": 3, "box": [110, 1060, 640, 1290], "corners": null, "note": null, "review": null }
+  ],
+  "legends_none_reason": null
 }
 ```
+
+Diagrammene:
 
 - `label`: navnet slik det står i oppskriften («Diagram A», «Chart 2», «Diagram 1, bol»). Har det
   intet navn, «Diagram» og en bokstav i rekkefølge. Hvert navn bare én gang per oppskrift.
@@ -59,7 +92,20 @@ til de radene på rutenettets egne linjer.
 - `review`: `null`, eller en kort grunn på norsk når noe er reelt uklart og Maria må se på
   det. Se under.
 - `none_reason`: når `charts` er tom, en kort grunn («bare en størrelsestabell», «glattstrikk
-  uten mønster»).
+  uten mønster»). Da er `legends` også tom.
+
+Symbolforklaringen (`legends`), som alltid skal være med, også som tom liste:
+- `label`: «Symbolforklaring» for den første biten, så «Symbolforklaring 2», «Symbolforklaring 3»
+  osv. i leserekkefølge. Andre navn godtas ikke.
+- `page` og `box`: som for diagrammene, men `box` må være nøyaktig. Forklaringen har ikke noe
+  rutenett å feste seg til, så rammen lagres slik du skriver den.
+- `corners`: som for diagrammene, bare når forklaringen står skjevt (et bokfoto). Ellers `null`.
+- `note`: hvilket diagram den gjelder når det er flere forklaringer, med oppskriftens ord. Ellers
+  `null`.
+- `review`: som for diagrammene.
+- `legends_none_reason`: når `legends` er tom, en kort grunn («fargene er bare vist i rutene»,
+  «rutene er forklart i den løpende teksten på side 2»). Se på alle sidene først, også dem som
+  bare er med som tekst.
 
 ## Faste valg
 
@@ -80,6 +126,8 @@ Slik er alle rundene lest, så følg det samme:
 - Nevner teksten et diagram som ikke står på noen `side-N.png`, lag bilder av de andre sidene fra
   `strikk/diagrammer/pdf/<sha>.pdf` før du slår fast at det mangler. Står det der, si fra med
   sidenummeret, så siden kan legges til.
+- Nevner teksten en symbolforklaring på en side uten `side-N.png`, gjør det samme: lag bilde av siden
+  og si fra med sidenummeret.
 - Mangler diagrammene i PDF-en (en nettutskrift uten bildene): skriv det i `none_reason`, eller i
   `review` når noen av diagrammene finnes.
 - Skisser av hvordan ruter sys sammen, størrelsestabeller, målskisser, maskeillustrasjoner og
@@ -104,6 +152,11 @@ Slik er alle rundene lest, så følg det samme:
      fortsatt ikke, sett `"snap": false`, så lagres din `box`.
    - Snap fant ikke rutenettet: sjekk at `box` sitter rundt rutenettet. Står det skjevt, fyll
      inn `corners`.
+   Symbolforklaringene festes ikke til noe. De får `kontroll-forklaring-K.png` med rammen tegnet
+   inn i turkis. Se at alle forklaringene er med, med alle symbolene og hele teksten, og at ingen
+   løpende oppskriftstekst er innenfor. Skriptet sier hvilke sider av rammen som går gjennom noe: da er
+   det som regel et symbol eller en linje som er kuttet, så flytt den siden og kjør snap igjen.
+   På et bokfoto eller en farget side kan det være bakgrunnen; da avgjør bildet.
 4. Kjør snap igjen etter hver endring i `svar.json`. Lagringen godtar bare et svar som er
    snappet slik det står.
 
@@ -114,6 +167,7 @@ Bare det som er reelt uklart, og som du ikke kan avgjøre fra sidene:
 - et diagram som er snudd eller står skjevt, når snap ikke finner det
 - radtall som ikke stemmer mellom tekst, radnumre og rutenett, og som du ikke kan avgjøre
 - et rutenett du ikke er sikker på er et diagram
+- symboler i diagrammet som ikke er forklart i PDF-en, eller en forklaring som ikke kan leses
 
 Ikke for ting du selv kan rette: en `box` som bommer, et radtall du kan telle, et navn som
 mangler.
